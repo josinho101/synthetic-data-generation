@@ -1,5 +1,6 @@
 """Pure-Python tests (no Isaac Sim): config, input discovery, visit plan, arm targets, SD numbering, timeline."""
 
+import copy
 import json
 import math
 import sys
@@ -229,7 +230,8 @@ def test_real_inputs_plan(cfg):
         assert 0.9 < human["chest_height_m"] < 1.6
         assert human["retarget"]["tags"] and human["rig"]
         if human["rig"] == "zanatomy_anatomical":
-            assert human["retarget"]["config"] == "retarget_zanatomy" and len(human["annotation_points"]) == 28
+            assert human["retarget"]["config"] == "retarget_zanatomy" and len(human["annotation_points"]) == 32
+            assert len(human["coco_points"]) == 18
     for steps in jobs["plans"].values():
         assert steps[0]["op"] == "spawn"
 
@@ -301,9 +303,12 @@ def test_annotation_points_on_real_human(cfg):
     if not found:
         pytest.skip("no generated Z-Anatomy human")
     usd, meta = found
-    points = an.build_points(usd, meta, cfg["annotations"])
+    ann = copy.deepcopy(cfg["annotations"])
+    if "ear_canal_L" not in (meta.get("landmarks") or {}):            # humans built before the ear canal landmark
+        ann["landmarks"]["ear"] = {s: {"source": "skin", "point": f"tragus_{s[0].upper()}"} for s in ("left", "right")}
+    points = an.build_points(usd, meta, ann)
     groups = [p["group"] for p in points]
-    assert groups.count("vertebrae") == 24 and groups.count("hip") == 2 and groups.count("shoulder") == 2
+    assert groups.count("vertebrae") == 24 and all(groups.count(g) == 2 for g in ("hip", "shoulder", "eye", "ear"))
     stage = Usd.Stage.Open(usd)
     skel = next(UsdSkel.Skeleton(p) for p in stage.Traverse() if p.IsA(UsdSkel.Skeleton))
     bind = {str(j).split("/")[-1]: Gf.Matrix4d(m) for j, m in zip(skel.GetJointsAttr().Get(),
@@ -314,6 +319,15 @@ def test_annotation_points_on_real_human(cfg):
     assert all(a > b for a, b in zip(v, v[1:]))                      # C1 highest ... L5 lowest
     for side in ("left", "right"):
         assert h["hip"][side] < h["vertebrae"]["L5"] < h["shoulder"][side] < h["vertebrae"]["C1"]
+        assert h["vertebrae"]["C1"] < h["ear"][side] < h["eye"][side] + 1.0
+    # metadata points are in stage space (footwear lift on the SkelRoot): with the SkelRoot transform as the root,
+    # the rest heights equal the metadata values
+    root = UsdGeom.Xformable(skel.GetPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    staged = an.heights(points, an.posed(points, {k: m * root for k, m in bind.items()}), ndigits=2)
+    assert staged["hip"]["left"] == pytest.approx(meta["anatomy"]["points_m"]["greater_trochanter_l"][2] * 100, abs=0.02)
+    ear_key = ann["landmarks"]["ear"]["left"]["point"]
+    assert staged["ear"]["left"] == pytest.approx(meta["landmarks"][ear_key]["rest_position_m"][2] * 100, abs=0.25)
+    assert all(i["joint"] == "skull" for p in points if p["group"] in ("eye", "ear") for i in p["influences"])
     # vertebra mid-points = bone mesh bounding-box centres (rest pose)
     t7 = next(p for p in stage.Traverse() if p.GetName() == "bone_vertebra_T7")
     centre = UsdGeom.Mesh(t7).ComputeLocalBound(0, "guide").ComputeAlignedRange().GetMidpoint()
@@ -325,8 +339,71 @@ def test_annotation_points_on_real_human(cfg):
     rec = an.record(7, 1.25, {"step": 3, "op": "walk", "projection": "", "fov": 0}, h)
     assert rec["frame"] == 7 and rec["image"] == "000007" and rec["units"] == "cm"
     assert set(rec) == {"frame", "image", "time_s", "step", "op", "projection", "fov_light", "units", "reference",
-                        "vertebrae", "hip", "shoulder"}
+                        "vertebrae", "hip", "shoulder", "eye", "ear"}
     json.dumps(rec)
+
+
+def _skinned_stage():
+    """Two joints (a at the origin, a/b 1 m up) and a 2-vertex mesh: v0 fully on b, v1 half a / half b."""
+    from pxr import Gf, Usd, UsdGeom, UsdSkel, Vt
+    stage = Usd.Stage.CreateInMemory()
+    UsdSkel.Root.Define(stage, "/H")
+    skel = UsdSkel.Skeleton.Define(stage, "/H/Skel")
+    skel.CreateJointsAttr(["a", "a/b"])
+    binds = [Gf.Matrix4d(1.0), Gf.Matrix4d(1.0).SetTranslate(Gf.Vec3d(0, 0, 1))]
+    skel.CreateBindTransformsAttr(binds)
+    skel.CreateRestTransformsAttr([binds[0], Gf.Matrix4d(1.0).SetTranslate(Gf.Vec3d(0, 0, 1))])
+    mesh = UsdGeom.Mesh.Define(stage, "/H/base")
+    mesh.CreatePointsAttr([(0.1, 0, 1.2), (0.0, 0.1, 1.0)])
+    binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+    binding.CreateJointIndicesPrimvar(False, 2).Set(Vt.IntArray([1, 0, 0, 1]))
+    binding.CreateJointWeightsPrimvar(False, 2).Set(Vt.FloatArray([1.0, 0.0, 0.5, 0.5]))
+    binding.CreateSkeletonRel().SetTargets([skel.GetPath()])
+    return stage, binds
+
+
+def test_skin_point_follows_linear_blend_skinning():
+    pytest.importorskip("pxr")
+    from pxr import Gf
+
+    from sdg_xray import annotations as an
+    stage, binds = _skinned_stage()
+    skin = an._skin(stage.GetPrimAtPath("/H/base"), ["a", "a/b"], "mem")
+    assert skin["influences"][0] == [("b", 1.0)] and skin["influences"][1] == [("a", 0.5), ("b", 0.5)]
+    bind = {"a": binds[0], "b": binds[1]}
+    pts = [an._point("ear", "left", "Ear L", skin["influences"][k], skin["points"][k], bind) for k in (0, 1)]
+    bend = Gf.Matrix4d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d(0, 1, 0), 90)) * binds[1]      # b turned 90 deg at 1 m
+    world = {"a": binds[0], "b": bend}
+    p0, p1 = an.posed(pts, world)
+    # reference: linear-blend skinning of the same two vertices
+    v0 = bend.Transform(binds[1].GetInverse().Transform(Gf.Vec3d(0.1, 0, 1.2)))
+    v1 = (binds[0].Transform(Gf.Vec3d(0, 0.1, 1.0)) + bend.Transform(binds[1].GetInverse().Transform(Gf.Vec3d(0, 0.1, 1.0)))) * 0.5
+    assert (p0 - v0).GetLength() < 1e-6 and (p1 - v1).GetLength() < 1e-6        # float32 mesh points
+    assert an.joints_needed(pts) == ["a", "b"]
+
+
+def test_sphere_centre():
+    pytest.importorskip("pxr")
+    from pxr import Gf
+
+    from sdg_xray import annotations as an
+    c = Gf.Vec3d(0.03, -0.12, 1.6)
+    pts = [c + Gf.Vec3d(math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), math.sin(b)) * 0.012
+           for a in [i * 0.5 for i in range(13)] for b in [j * 0.3 - 1.2 for j in range(9)]]
+    assert (an.sphere_centre(pts) - c).GetLength() < 1e-6
+
+
+def test_annotation_landmark_sources_validated():
+    from sdg_xray import annotations as an
+    ok = {"landmarks": {"ear": {"left": {"source": "skin", "point": "ear_canal_L"}},
+                        "eye": {"left": {"source": "mesh_centre", "mesh": "eye_L"}},
+                        "hip": {"left": {"point": "greater_trochanter_l", "joint": "femur_L"}}}}
+    assert an.validate_annotations(ok) == []
+    bad = {"landmarks": {"ear": {"left": {"source": "skin"}}, "eye": {"left": {"source": "mesh_centre"}},
+                         "hip": {"left": {"source": "bogus"}}, "nose": {"left": {}}}}
+    errors = " ".join(an.validate_annotations(bad))
+    assert "source skin needs point" in errors and "needs mesh" in errors and "'bogus'" in errors
+    assert "nose: unknown group" in errors
 
 
 def test_annotations_skip_mpfb_rig(cfg):
@@ -485,3 +562,97 @@ def test_capture_fps_and_disabled_camera(cfg):
     picked = cameras_for_sd(cams, {"side": "LEFT"})
     assert [c["name"] for c in picked] == ["FAR_LEFT", "FRONT", "LEFT"]      # CHECK_IN: enabled: false
     assert all("enabled" not in c for c in picked)
+
+
+# ----------------------------------------------------------------------------------------------------------- COCO
+def test_coco_config(cfg):
+    from sdg_xray import coco
+    c = cfg["annotations"]["coco"]
+    assert coco.enabled(cfg["annotations"]) and list(c["keypoints"]) == list(coco.KEYPOINTS)
+    assert len(coco.KPT_COLOR) == len(coco.KEYPOINTS) and len(coco.LIMB_COLOR) == len(coco.SKELETON)
+    assert max(max(e) for e in coco.SKELETON) == len(coco.KEYPOINTS)
+    bad = dict(c, bogus=1, bbox="x", keypoints=dict(c["keypoints"], neck={"source": "midpoint", "of": ["nose"]}),
+               depth_tolerance_m={"tail": 0.1})
+    errors = " ".join(coco.validate_coco(bad))
+    assert "coco.bogus" in errors and "bbox must be" in errors and "needs `of" in errors and "tail" in errors
+    swapped = dict(c, keypoints={k: c["keypoints"][k] for k in reversed(coco.KEYPOINTS)})
+    assert "in this order" in " ".join(coco.validate_coco(swapped))
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_pipeline
+    assert run_pipeline.parse_args(["--no-coco"]).no_coco
+
+
+def test_coco_points_on_real_human(cfg):
+    pytest.importorskip("pxr")
+    from pxr import Gf, Usd, UsdGeom, UsdSkel
+
+    from sdg_xray import annotations as an
+    from sdg_xray import coco
+    found = _latest_human("zanatomy_anatomical")
+    if not found:
+        pytest.skip("no generated Z-Anatomy human")
+    usd, meta = found
+    ann = copy.deepcopy(cfg["annotations"])
+    lm = meta.get("landmarks") or {}
+    if "ear_canal_L" not in lm or "pronasale" not in lm:                # humans built before these landmarks
+        kp = ann["coco"]["keypoints"]
+        kp["nose"] = {"source": "skin", "point": "nasion"}
+        kp["left_ear"], kp["right_ear"] = ({"source": "skin", "point": f"tragus_{s}"} for s in "LR")
+    points = coco.build_points(usd, meta, ann)
+    assert [p["name"] for p in points] == list(coco.KEYPOINTS)
+    stage = Usd.Stage.Open(usd)
+    skel = next(UsdSkel.Skeleton(p) for p in stage.Traverse() if p.IsA(UsdSkel.Skeleton))
+    bind = {str(j).split("/")[-1]: Gf.Matrix4d(m) for j, m in zip(skel.GetJointsAttr().Get(),
+                                                                  skel.GetBindTransformsAttr().Get())}
+    root = UsdGeom.Xformable(skel.GetPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    pos = dict(zip(coco.KEYPOINTS, an.posed(points, {k: m * root for k, m in bind.items()})))
+    pm = meta["anatomy"]["points_m"]
+    assert (pos["left_hip"] - Gf.Vec3d(*pm["hip_l"])).GetLength() < 1e-4
+    assert (pos["neck"] - (Gf.Vec3d(*pm["glenohumeral_l"]) + Gf.Vec3d(*pm["glenohumeral_r"])) * 0.5).GetLength() < 1e-4
+    z = {k: v[2] for k, v in pos.items()}
+    assert z["left_ankle"] < z["left_knee"] < z["left_hip"] < z["left_shoulder"] < z["left_ear"] < z["left_eye"] + 0.01
+    assert pos["left_eye"][0] > 0 > pos["right_eye"][0]                 # subject's left = +X
+    block = coco.frame_block(points, list(pos.values()), {})
+    assert block["keypoints_3d"]["neck"]["height_cm"] == pytest.approx(z["neck"] * 100, abs=0.06)
+    json.dumps(block)
+
+
+def test_coco_projection_visibility_and_files():
+    pytest.importorskip("pxr")
+    pytest.importorskip("PIL")
+    from PIL import Image
+    from pxr import Gf
+
+    from sdg_xray import annotations as an
+    from sdg_xray import coco
+    view, proj = _pinhole()                                            # camera at (0, -2, 1) looking along +Y
+    pts = [Gf.Vec3d(0, 0, 1)] * len(coco.KEYPOINTS)
+    pts[1] = Gf.Vec3d(0, -3, 1)                                         # behind the camera
+    pts[2] = Gf.Vec3d(5, 0, 1)                                          # outside the image
+    cam = coco.camera_points(pts, view, proj, 200, 100)
+    assert cam[0][:2] == pytest.approx(an.project(pts[:1], view, proj, 200, 100)[0][:2])
+    assert cam[0][2] == pytest.approx(2.0) and cam[1] is None
+    depth = [[2.0] * 200 for _ in range(100)]                           # the keypoint's own surface: visible
+    kps = coco.keypoints(cam, (200, 100), cam, depth, {"nose": 0.02})
+    assert kps[0][2] == 2 and kps[1] == [0.0, 0.0, 0] and kps[2][2] == 0
+    depth = [[1.5] * 200 for _ in range(100)]                           # something 50 cm in front of it
+    kps = coco.keypoints(cam, (200, 100), cam, depth, {"nose": 0.02, "left_hip": 0.6})
+    assert kps[0][2] == 1 and kps[11][2] == 2                           # within the hip's tolerance
+    assert coco.keypoints(cam, (200, 100))[0][2] == 2                   # no depth: in the image = visible
+    rows = [(3, 10, 20, 50, 80, 0.0), (4, 0, 0, 5, 5, 0.0)]
+    data = {"data": [dict(zip(("semanticId", "x_min", "y_min", "x_max", "y_max", "occlusionRatio"), r)) for r in rows],
+            "info": {"idToLabels": {"3": {"class": "person"}, "4": {"class": "table"}}}}
+    assert coco.bbox_from_replicator(data, "person") == [10.0, 20.0, 41.0, 61.0]
+    assert coco.bbox_from_replicator({"data": []}, "person") is None
+    box = coco.bbox_from_keypoints(kps, (200, 100))
+    assert box[0] < 100 < box[0] + box[2]
+    f = coco.CocoFile()
+    f.add(1, "RGB/000001.png", (200, 100), kps, box)
+    f.add(2, "RGB/000002.png", (200, 100), kps, None)                   # no person in view: image without annotation
+    out = json.loads(json.dumps(f.content()))
+    assert len(out["images"]) == 2 and len(out["annotations"]) == 1
+    ann0 = out["annotations"][0]
+    assert len(ann0["keypoints"]) == 3 * len(coco.KEYPOINTS) and ann0["num_keypoints"] == sum(k[2] > 0 for k in kps)
+    assert out["categories"][0]["keypoints"][-1] == "neck"
+    img = coco.draw(Image.new("RGB", (200, 100)), kps, box)
+    assert img.getpixel((100, 50)) != (0, 0, 0)

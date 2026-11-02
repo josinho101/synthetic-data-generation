@@ -32,7 +32,7 @@ STATURE_FRACTION = {
 
 # Which rule found each anchor (documentation / metadata).
 NAMES_BILATERAL = (
-    "tragus", "outer_canthus", "infraorbital", "mastoid", "gonion",
+    "ear_canal", "tragus", "outer_canthus", "infraorbital", "mastoid", "gonion",
     "acromion", "coracoid", "scapula_superior_angle", "scapula_spine_root", "scapula_inferior_angle",
     "costal_margin", "asis", "psis", "iliac_crest", "greater_trochanter",
     "lateral_epicondyle", "medial_epicondyle", "olecranon", "radial_styloid", "ulnar_styloid",
@@ -40,7 +40,7 @@ NAMES_BILATERAL = (
     "lateral_malleolus", "medial_malleolus", "heel", "metatarsal_head_1", "metatarsal_head_5",
 )
 NAMES_MIDLINE = (
-    "vertex", "glabella", "nasion", "chin", "inion",
+    "vertex", "glabella", "nasion", "pronasale", "chin", "inion",
     "c7_spinous", "t7_spinous", "t12_spinous", "l4_spinous", "s1_spinous", "coccyx",
     "jugular_notch", "sternal_angle", "xiphoid", "navel", "pubic_symphysis",
 )
@@ -131,6 +131,8 @@ def _head(b: _Body) -> dict:
     chin_band = front[(b.p[front, 2] > eye_z - 1.45 * fh) & (b.p[front, 2] < eye_z - 0.55 * fh)
                       & (b.p[front, 1] < eye_y - 0.01 * b.k)]
     a["chin"] = b.pick(chin_band, lambda q: -q[:, 2])
+    nose = front[(b.p[front, 2] > eye_z - 0.60 * fh) & (b.p[front, 2] < eye_z - 0.10 * fh)]
+    a["pronasale"] = b.pick(nose, lambda q: -q[:, 1])           # nose tip: most anterior midline point
     head = np.flatnonzero(b.p[:, 2] > b.p[a["chin"], 2] - 0.01)
     for sfx, s in SIDES:
         eye = b.r[f"eye_{sfx}"]
@@ -142,15 +144,56 @@ def _head(b: _Body) -> dict:
         ear = b.side(head, s)
         ear = ear[(np.abs(b.p[ear, 2] - tz) < 0.012 * b.k)
                   & (b.p[ear, 1] > eye_y + 0.040 * b.k) & (b.p[ear, 1] < eye_y + 0.065 * b.k)]
-        tragus = b.pick(ear, lambda q: q[:, 0] * s)
-        a[f"tragus_{sfx}"] = tragus
-        t = b.p[tragus]
+        pre = b.pick(ear, lambda q: q[:, 0] * s)                  # pre-auricular cheek point (seed)
+        a[f"ear_canal_{sfx}"], a[f"tragus_{sfx}"] = _ear(b, b.p[pre], s)
+        t = b.p[pre]
         a[f"mastoid_{sfx}"] = b.nearest(t + np.array([-s * 0.012, 0.022, -0.028]) * b.k, b.side(head, s))
         jaw = b.side(head, s)
         jaw = jaw[(np.abs(b.p[jaw, 2] - (t[2] - 0.050 * b.k)) < 0.006 * b.k)
                   & (b.p[jaw, 1] > t[1] - 0.030 * b.k) & (b.p[jaw, 1] < t[1] - 0.008 * b.k)]   # in front of the ear lobe
         a[f"gonion_{sfx}"] = b.pick(jaw, lambda q: q[:, 0] * s)
     return a
+
+
+def _ear(b: _Body, seed, s, bin_m=0.002) -> tuple:
+    """(ear_canal, tragus) on one side, from the pre-auricular seed.
+
+    ear_canal: centre of the external ear canal opening = deepest point of the cavum conchae, i.e. the lowest
+    laterally visible surface (max |x| per 2 mm y/z bin, 3x3 smoothed) in the box behind and below the seed.
+    tragus: the most lateral point of the tragus, just in front of the canal at the same height."""
+    p = b.p
+    box = np.flatnonzero((p[:, 0] * s > 0.03 * b.k) & (p[:, 1] > seed[1] + 0.004 * b.k)
+                         & (p[:, 1] < seed[1] + 0.026 * b.k) & (p[:, 2] > seed[2] - 0.028 * b.k)
+                         & (p[:, 2] < seed[2] - 0.002 * b.k))
+    q = p[box]
+    bins = zip(np.floor((q[:, 1] - seed[1]) / (bin_m * b.k)).astype(int),
+               np.floor((q[:, 2] - seed[2]) / (bin_m * b.k)).astype(int))
+    top = {}                                                     # bin -> most lateral vertex (seen from the side)
+    for j, key in enumerate(bins):
+        if key not in top or q[j, 0] * s > q[top[key], 0] * s:
+            top[key] = j
+    best, depth = None, np.inf
+    for (u, v), j in top.items():
+        ring = [top.get((u + du, v + dv)) for du in (-1, 0, 1) for dv in (-1, 0, 1)]
+        ring = [q[n, 0] * s for n in ring if n is not None]
+        if len(ring) >= 7 and np.mean(ring) < depth:
+            best, depth = j, np.mean(ring)
+    if best is None:
+        raise RuntimeError("ear canal rule found no candidate vertices")
+    canal = int(box[best])
+    c = p[canal]
+    front = np.flatnonzero((p[:, 0] * s > 0.03 * b.k) & (p[:, 1] > c[1] - 0.011 * b.k)
+                           & (p[:, 1] < c[1] - 0.003 * b.k) & (np.abs(p[:, 2] - c[2]) < 0.005 * b.k))
+    return canal, b.pick(front, lambda r: r[:, 0] * s)
+
+
+def sphere_centre(points) -> np.ndarray:
+    """Least-squares sphere centre of (N, 3) points (eyeball centre from the eye mesh: the cornea bulge only
+    moves it a little anteriorly, never up or down)."""
+    p = np.asarray(points, dtype=np.float64)
+    A = np.c_[2.0 * p, np.ones(len(p))]
+    sol = np.linalg.lstsq(A, (p ** 2).sum(1), rcond=None)[0]
+    return sol[:3]
 
 
 # --- trunk -------------------------------------------------------------------------------

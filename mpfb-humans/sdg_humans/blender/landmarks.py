@@ -97,6 +97,11 @@ def compute_landmarks(basemesh, cfg: dict, subject: dict = None) -> tuple:
     bvh = _body_bvh(basemesh, coords, body_indices)
     points = {name: {"position": coords[idx].copy(), "kind": "anchor", "vertex": idx}
               for name, idx in anchors.items()}
+    for side, group in (("L", "helper-l-eye"), ("R", "helper-r-eye")):    # eyeball centre (generated and pack
+        eye = [tuple(coords[i]) for i in geometry.group_vertex_indices(basemesh, group)]   # eyes sit on these)
+        if eye:
+            points[f"eye_centre_{side}"] = {"position": Vector(tuple(landmark_rules.sphere_centre(eye))),
+                                            "kind": "derived", "source": f"sphere fit of {group}"}
     points.update(spine_points(basemesh, coords, cfg, anchors, bvh, body_indices))
     shape = None
     if (cfg.get("spine_shape") or {}).get("enabled"):

@@ -11,8 +11,10 @@ output/sdg/run-20261021-193000/SD.00003/
 └── CHEST/
     ├── timeline.txt
     ├── frames.csv                   frame, time_s, step, op, projection, fov_light
-    ├── annotations/000001.json …    vertebra, hip, shoulder heights (cm) of the frame (10.5)
+    ├── annotations/000001.json …    vertebra, hip, shoulder, eye, ear heights (cm) + COCO keypoints of the frame (10.5, 10.6)
     ├── FAR_LEFT/RGB/000001.png …            CeilingCam_FarLeft
+    ├── FAR_LEFT/COCO/000001.png …           clean frame with the COCO keypoint skeleton (10.6)
+    ├── FAR_LEFT/coco_keypoints.json         COCO person_keypoints file of the camera (10.6)
     ├── FAR_LEFT/Depth/000001.png …          uint16, millimetres (npy: float32 metres)
     ├── FAR_LEFT/Depth_Preview/000001.png …  8-bit greyscale, for viewing only
     ├── FAR_RIGHT/{RGB,Depth,Depth_Preview}/
@@ -115,7 +117,10 @@ skeleton at the moment the frame is captured:
  "units": "cm", "reference": "room floor (z = 0)",
  "vertebrae": {"C1": 161.4, "C2": 160.1, "...": 0, "L5": 106.9},
  "hip": {"left": 93.4, "right": 93.4},
- "shoulder": {"left": 151.4, "right": 151.5}}
+ "shoulder": {"left": 151.4, "right": 151.5},
+ "eye": {"left": 168.5, "right": 168.5},
+ "ear": {"left": 165.8, "right": 165.8},
+ "coco": {"...": "10.6"}}
 ```
 
 | Value | Point |
@@ -123,9 +128,17 @@ skeleton at the moment the frame is captured:
 | `vertebrae.C1 … L5` | mid-point of each vertebra: bounding-box centre of its Z-Anatomy bone mesh `bone_vertebra_<level>`, moving with joint `vertebra_<level>` |
 | `hip.left/right` | greater trochanter (`<id>.json → anatomy.points_m.greater_trochanter_l/r`), moving with `femur_L/R` |
 | `shoulder.left/right` | acromion (`anatomy.points_m.acromion_l/r`), moving with `scapula_L/R` |
+| `eye.left/right` | **eyeball centre**: sphere-fit centre of the eye mesh `<id>_eye_L/R`, moving with its skin weights (`skull`). Checked against `<id>.json → landmarks.eye_centre_L/R` (warning above 2 mm) |
+| `ear.left/right` | **centre of the ear hole** (external ear canal opening): skin landmark `landmarks.ear_canal_L/R`, i.e. that vertex of the body mesh, moving with the vertex's own skin weights |
 | `step`, `op`, `projection`, `fov_light`, `time_s` | the same as the frame's `frames.csv` row |
 
-The points are stored once per human as offsets in their joint's bind frame (host, `sdg_xray/annotations.py`). The
+Each landmark has a `source`: `bone` (a fitted bony point, rigid to one joint), `skin` (a skin landmark = the nearest
+body-mesh vertex, which must lie within 2 mm, moved with that vertex's skin weights by linear-blend skinning, exactly
+as the renderer moves the skin) or `mesh_centre` (sphere-fit centre of a skinned mesh). The points are stored once
+per human as influences (joint, weight, offset in the joint's bind frame), in skeleton space (host,
+`sdg_xray/annotations.py`). Metadata points are converted from stage space into skeleton space first: the SkelRoot
+carries the footwear lift, which the animated root applies (before 2026-11-02 the hip and shoulder points counted it
+twice, ~1.4 cm too high). Humans built before the `ear_canal` landmark are rejected ("rebuild the humans"). The
 pipeline log prints each human's rest heights (`rest heights cm: C7 152.0, T7 136.9, L5 106.9, hip 93.4 / 93.4, …`).
 In Isaac, every captured frame reads the posed world matrices of these joints the way NVIDIA's own behavior tests do
 (usdrt / Fabric: the SkelAnimation driving the skeleton, rest transforms for joints it does not drive, and the
@@ -137,12 +150,55 @@ the scapula. On the first frame the log compares `femur_L` and `skull` with the 
 view and projection, read from the USD camera prim (`UsdGeom.Camera` → `Gf.Frustum`, so the moving TOP / FRONT
 cameras stay correct; the Replicator `camera_params` annotator crashes Isaac 6.2 in GUI runs). It is drawn as a dot
 with its label and height in cm. Vertebra labels alternate between a column left and a column right of the spine,
-hip and shoulder labels go on the outer side, and labels moved away from their dot get a thin leader line. The frame
+hip, shoulder, eye and ear labels go on the outer side, and labels moved away from their dot get a thin leader line. The frame
 number is drawn in the top-left corner. The points are internal anatomy, so they are always drawn, like an X-ray
-overlay. Depth images are not drawn on.
+overlay; this includes the far-side eye and ear in lateral views (there is no visibility test for these groups). Depth images are not drawn on.
 
 ![Overlay layout (synthetic camera, rest pose)](images/annotation_overlay.png)
 
 > **The RGB images with the overlay are not clean training images.** Use `--no-overlay` (or
 > `--set annotations.overlay.enabled=false`) for clean images; the JSON files are written either way.
 > `sd_info.json → capture.overlay` records which it was, and the log prints `annotations drawn into RGB: on|off`.
+
+## 10.6 COCO keypoints
+
+`annotations.coco` (on by default; `--no-coco` or `--set annotations.coco.enabled=false`) adds the 17 COCO person
+keypoints plus **neck** (COCO-18 / OpenPose convention) for every captured frame. COCO keypoints are **joint centres**,
+not the clinical surface points of 10.5:
+
+| Keypoint | Point |
+|---|---|
+| nose | nose tip (`landmarks.pronasale`, skin) |
+| left/right_eye | eyeball centre (as `eye` in 10.5) |
+| left/right_ear | centre of the ear hole (as `ear` in 10.5) |
+| shoulder / elbow / wrist | Z-Anatomy joint centres `glenohumeral_*`, `elbow_*`, `wrist_*` (origins of `humerus`, `ulna`, `carpus`) |
+| hip / knee / ankle | femoral head centre `hip_*`, `knee_*`, `ankle_*` (origins of `femur`, `tibia`, `talus`) |
+| neck | midpoint of the two shoulder joint centres (alternative in the config: `iv_C7_T1`) |
+
+**Per frame** (`annotations/<frame>.json → coco`):
+
+```json
+"coco": {"keypoint_names": ["nose", "left_eye", "...", "neck"],
+         "keypoints_3d": {"nose": {"xyz_m": [1.92, -0.41, 1.640], "height_cm": 164.0}, "...": {}},
+         "cameras": {"FAR_LEFT": {"keypoints": [[612.4, 233.0, 2], "..."], "bbox": [540, 180, 160, 420],
+                                  "bbox_source": "replicator", "visibility": "depth"}}}
+```
+
+* `keypoints`: `[x, y, v]` per keypoint in COCO order, pixels from the top-left image corner. `v` follows COCO: 0 =
+  outside the image (x = y = 0), 1 = labelled but occluded, 2 = visible. Visibility uses the camera's depth image: a
+  keypoint is occluded when the surface at its pixel is more than `depth_tolerance_m` (per keypoint: 2 cm for skin
+  points, up to 12 cm for the hip joint centres, which lie under the skin) in front of it. Without a depth stream every
+  keypoint inside the image gets v = 2 (`visibility: in_image`). D455 rigs: the point is projected into the depth
+  camera separately.
+* `bbox`: `[x, y, w, h]` of the visible person from Replicator's `bounding_box_2d_tight` (the patient carries the
+  semantic label `class: person`); if the annotator gives no box, it is derived from the keypoints
+  (`bbox_source: keypoints`).
+
+**Per exam and camera** `<CAMERA>/coco_keypoints.json`: a standard COCO `person_keypoints` file (images with
+`file_name: RGB/<frame>.png`, image id = frame number; one annotation per frame with the person in view; category
+`person` with the 18 keypoint names and the skeleton). It loads with pycocotools and the usual YOLO / MMPose
+converters.
+
+**COCO images** (`coco.image: true`): `<CAMERA>/COCO/<frame>.png` is the clean frame (no anatomy overlay) with the
+keypoints and limbs drawn in the YOLO-pose style (head green, arms orange, legs blue, torso magenta; occluded keypoints
+hollow) and the person box. The drawing is our own code (`sdg_xray/coco.py`); Ultralytics (AGPL-3.0) is not used.

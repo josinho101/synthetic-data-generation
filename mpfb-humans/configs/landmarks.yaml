@@ -22,8 +22,11 @@ anchors:
   vertex: 881                  # top of the skull
   glabella: 227
   nasion: 169
-  tragus_L: 12333
-  tragus_R: 5736
+  pronasale: 5054               # nose tip (COCO "nose")
+  ear_canal_L: 12240              # centre of the external ear canal opening (deepest point of the cavum conchae)
+  ear_canal_R: 5643
+  tragus_L: 12213                 # recalibrated 2026-11-02: the old vertex sat on the cheek ~1 cm in front of the ear
+  tragus_R: 5616
   outer_canthus_L: 7882
   outer_canthus_R: 1190
   infraorbital_L: 11677          # orbitale (Frankfort plane, IOML)
@@ -165,6 +168,9 @@ parent_bones:
   chin: jaw
   gonion_{side}: jaw
   tragus_{side}: head
+  ear_canal_{side}: head
+  eye_centre_{side}: head
+  pronasale: head
   outer_canthus_{side}: head
   infraorbital_{side}: head
   mastoid_{side}: head
@@ -246,10 +252,13 @@ spine_shape:
 # Heights above the floor reported in the metadata (landmark name -> metadata key)
 heights_from_landmarks:
   vertex: vertex_height_cm
-  tragus_L: ear_height_left_cm
-  tragus_R: ear_height_right_cm
+  ear_canal_L: ear_height_left_cm      # centre of the ear hole
+  ear_canal_R: ear_height_right_cm
+  tragus_L: tragus_height_left_cm
+  tragus_R: tragus_height_right_cm
   nasion: nasion_height_cm
-  outer_canthus_L: eye_height_cm
+  eye_centre_L: eye_height_left_cm     # eyeball centre
+  eye_centre_R: eye_height_right_cm
   chin: chin_height_cm
   C7_surf: c7_height_cm
   acromion_L: shoulder_height_left_cm

@@ -23,7 +23,7 @@
 | `body.fit_ok` | bool | height within tolerance and BMI within `bmi_guard` |
 | `body.footwear_lift_cm` | float | how far the dressed human was raised so the shoe soles touch the floor; landmark heights (`measurements_cm`, `landmarks`) are measured **with footwear**, stature without |
 | `measurements_cm.stature_cm` | float | |
-| `measurements_cm.<key>` | float | heights above the floor from `landmarks.heights_from_landmarks`: `vertex_height_cm`, `ear_height_left_cm`, `ear_height_right_cm`, `nasion_height_cm`, `eye_height_cm`, `chin_height_cm`, `c7_height_cm`, `shoulder_height_left_cm`, `shoulder_height_right_cm`, `jugular_notch_height_cm`, `sternal_angle_height_cm`, `xiphoid_height_cm`, `scapula_inferior_angle_height_cm`, `navel_height_cm`, `iliac_crest_height_cm`, `asis_height_cm`, `trochanter_height_cm` |
+| `measurements_cm.<key>` | float | heights above the floor from `landmarks.heights_from_landmarks`: `vertex_height_cm`, `ear_height_left_cm`, `ear_height_right_cm` (centre of the ear hole, `ear_canal_*`), `tragus_height_left_cm`, `tragus_height_right_cm`, `nasion_height_cm`, `eye_height_left_cm`, `eye_height_right_cm` (eyeball centre, `eye_centre_*`), `chin_height_cm`, `c7_height_cm`, `shoulder_height_left_cm`, `shoulder_height_right_cm`, `jugular_notch_height_cm`, `sternal_angle_height_cm`, `xiphoid_height_cm`, `scapula_inferior_angle_height_cm`, `navel_height_cm`, `iliac_crest_height_cm`, `asis_height_cm`, `trochanter_height_cm` |
 | `measurements_cm.chest_width_cm`, `chest_ap_depth_cm` | float | at xiphoid height; arm vertices excluded by their dominant rig bone |
 | `measurements_cm.abdomen_width_cm`, `abdomen_ap_depth_cm` | float | at navel height |
 | `measurements_cm.biacromial_width_cm` | float | acromion to acromion |
@@ -83,7 +83,7 @@ With `procedural` / `none` the `usd_joint` values are joint paths such as
 
 One row per built human: `id, status, sex, age_years, age_band, ethnicity, somatotype,
 skin_tone_mst, skin_rgb_hex, skin_albedo_hex, eye_color, clothing_variant, gown_color, target_height_cm, height_cm,
-weight_kg, bmi, fit_ok, ear_height_left_cm, ear_height_right_cm, eye_height_cm, c7_height_cm,
+weight_kg, bmi, fit_ok, ear_height_left_cm, ear_height_right_cm, eye_height_left_cm, eye_height_right_cm, c7_height_cm,
 shoulder_height_left_cm, jugular_notch_height_cm, xiphoid_height_cm, iliac_crest_height_cm,
 chest_width_cm, chest_ap_depth_cm, biacromial_width_cm, landmark_joints, usd, preview, warnings`.
 

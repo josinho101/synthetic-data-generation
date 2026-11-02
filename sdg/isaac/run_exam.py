@@ -94,7 +94,7 @@ from omni.anim.retarget.core.scripts.rig import RetargetRig  # noqa: E402
 from omni.anim.retarget.core.scripts.utils import set_forward_axis, set_up_axis  # noqa: E402
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdSkel, Vt  # noqa: E402
 
-from sdg_xray import annotations, clothing, fov_ies, pose_clips  # noqa: E402
+from sdg_xray import annotations, clothing, coco, fov_ies, pose_clips  # noqa: E402
 from sdg_xray.rig import TPOSE_SEGMENTS, check_tag_chains  # noqa: E402
 
 sys.path.insert(0, str(Path(JOB["compose_scene"]).parent))
@@ -877,8 +877,9 @@ class DataCapture:
     """Dataset frames of one visit: <capture dir>/<CAMERA>/RGB/<frame>.png, .../Depth/<frame>.npy|png (metric) and
     .../Depth_Preview/<frame>.png (8-bit, for viewing),
     plus <capture dir>/frames.csv (frame, simulated time, step, op, projection, FOV light on),
-    <capture dir>/annotations/<frame>.json (vertebra, hip and shoulder heights, cm) and, with annotations.overlay,
-    the same points drawn into the RGB images."""
+    <capture dir>/annotations/<frame>.json (vertebra, hip, shoulder, eye and ear heights, cm; COCO keypoints) and, with
+    annotations.overlay, the same points drawn into the RGB images. With annotations.coco: <CAMERA>/coco_keypoints.json
+    (COCO person_keypoints) and <CAMERA>/COCO/<frame>.png (the clean frame with the keypoint skeleton)."""
 
     def __init__(self, stage, visit: dict, cfg: dict, t0: float, skelroot: Sdf.Path = None, agent=None):
         import csv
@@ -898,8 +899,19 @@ class DataCapture:
         self.style = ann.get("overlay") or {}
         self.json_on = bool(self.points) and bool(ann.get("enabled", True))
         self.overlay_on = bool(self.points) and bool(self.style.get("enabled", True)) and rgb_on
-        self.pose = PoseReader(skelroot, annotations.joints_needed(self.points), agent) \
-            if (self.json_on or self.overlay_on) else None
+        coco_cfg = ann.get("coco") or {}
+        self.coco_points = visit["human"].get("coco_points") or []
+        self.coco_on = bool(self.coco_points) and rgb_on
+        self.coco_image = self.coco_on and bool(coco_cfg.get("image", True))
+        self.coco_category = coco_cfg.get("category", "person")
+        self.coco_tol = coco_cfg.get("depth_tolerance_m") or {}
+        self.coco_files, self.bbox_annots, self.depth_views = {}, {}, {}
+        self.pose = PoseReader(skelroot, annotations.joints_needed(self.points + self.coco_points), agent) \
+            if (self.json_on or self.overlay_on or self.coco_on) else None
+        if self.coco_on and coco_cfg.get("bbox", "replicator") == "replicator":
+            from pxr import UsdSemantics          # tight person box: the patient carries the class label
+            holder = stage.GetPrimAtPath(f"/World/Patients/{visit['human']['id']}")
+            UsdSemantics.LabelsAPI.Apply(holder, "class").CreateLabelsAttr().Set([self.coco_category])
         self.cam_views = {}                       # camera name -> (USD camera prim of its RGB stream, resolution)
         products = {}
 
@@ -927,8 +939,23 @@ class DataCapture:
                     continue
                 annot = rep.AnnotatorRegistry.get_annotator(annot_name)
                 annot.attach([product(path)])
-                if kind == "RGB" and self.overlay_on:  # view / projection from USD: the camera_params annotator
-                    self.cam_views[cam["name"]] = stage.GetPrimAtPath(path)     # crashes Isaac 6.2 (RTX, GUI)
+                if kind == "RGB" and (self.overlay_on or self.coco_on):   # view / projection from USD: the
+                    self.cam_views[cam["name"]] = stage.GetPrimAtPath(path)     # camera_params annotator crashes
+                if kind == "Depth" and self.coco_on:                             # Isaac 6.2 (RTX, GUI)
+                    self.depth_views[cam["name"]] = stage.GetPrimAtPath(path)
+                if kind == "RGB" and self.coco_on:
+                    self.coco_files[cam["name"]] = coco.CocoFile(self.coco_category)
+                    if self.coco_image:
+                        (self.out / cam["name"] / "COCO").mkdir(parents=True, exist_ok=True)
+                    if "replicator" == coco_cfg.get("bbox", "replicator"):
+                        try:
+                            box = rep.AnnotatorRegistry.get_annotator("bounding_box_2d_tight",
+                                                                      init_params={"semanticTypes": ["class"]})
+                            box.attach([product(path)])
+                            self.bbox_annots[cam["name"]] = box
+                        except Exception as exc:  # noqa: BLE001 - fall back to the keypoint box
+                            say(f"  warning: capture: no bounding_box_2d_tight for {cam['name']} ({exc}); COCO boxes "
+                                "from the keypoints")
                 (self.out / cam["name"] / kind).mkdir(parents=True, exist_ok=True)
                 if kind == "Depth" and self.depth_preview:
                     (self.out / cam["name"] / "Depth_Preview").mkdir(parents=True, exist_ok=True)
@@ -949,14 +976,20 @@ class DataCapture:
         say(f"  capture: {len(self.streams)} streams ({', '.join(f'{n}/{k}' for n, k, _ in self.streams)}) -> {self.out}")
         say(f"  capture: annotations/<frame>.json {'on' if self.json_on else 'off'}; annotations drawn into RGB: "
             f"{'on' if self.overlay_on else 'off'}" + ("" if self.points else " (no annotation points for this human)"))
+        if self.coco_on:
+            say(f"  capture: COCO keypoints on ({len(self.coco_points)}), boxes "
+                f"{'replicator' if self.bbox_annots else 'from keypoints'}, COCO images "
+                f"{'on' if self.coco_image else 'off'}")
 
     def _write_json(self, path, data):
         path.write_text(json.dumps(data, indent=1))
 
-    def _write(self, path, kind, data, overlay=None):
+    def _write(self, path, kind, data, overlay=None, coco_kps=None):
         from PIL import Image
         if kind == "RGB":
             img = Image.fromarray(np.asarray(data)[:, :, :3])
+            if coco_kps:                          # (keypoints, bbox): drawn into a clean copy, never the overlay
+                coco.draw(img.copy(), *coco_kps).save(path.parent.parent / "COCO" / f"{path.name}.png")
             if overlay:                           # (pixels, heights, frame number)
                 annotations.draw_overlay(img, self.points, overlay[0], overlay[1], self.style, overlay[2])
             if self.cfg.get("rgb_format", "png") == "jpg":
@@ -988,12 +1021,16 @@ class DataCapture:
             return
         self.frame += 1                           # frames are numbered without gaps, identical for every camera
         name = f"{self.frame:06d}"
-        values, overlays = None, {}
+        values, overlays, coco_draw = None, {}, {}
         if self.pose:
-            positions = annotations.posed(self.points, self.pose.read())
+            joint_world = self.pose.read()
+            positions = annotations.posed(self.points, joint_world)
             values = annotations.heights(self.points, positions, 0.0, self.ndigits)
+            coco_block = self._coco(name, images, joint_world, coco_draw) if self.coco_on else None
             if self.json_on:
                 rec = annotations.record(self.frame, sim_time() - self.t0, STEP_STATE, values)
+                if coco_block:
+                    rec["coco"] = coco_block
                 self.pending.append(self.pool.submit(self._write_json, self.out / "annotations" / f"{name}.json", rec))
             for cam, kind, data in images:
                 if kind != "RGB" or cam not in self.cam_views:
@@ -1004,7 +1041,8 @@ class DataCapture:
                 overlays[cam] = (pixels, values, self.frame)
         for cam, kind, data in images:
             self.pending.append(self.pool.submit(self._write, self.out / cam / kind / name, kind, np.array(data),
-                                                 overlays.get(cam) if kind == "RGB" else None))
+                                                 overlays.get(cam) if kind == "RGB" else None,
+                                                 coco_draw.get(cam) if kind == "RGB" else None))
         self.csv.writerow([self.frame, f"{sim_time() - self.t0:.4f}", STEP_STATE["step"], STEP_STATE["op"],
                            STEP_STATE["projection"], STEP_STATE["fov"]])
         self.saved += 1
@@ -1013,11 +1051,46 @@ class DataCapture:
                 f.result()
             self.pending = self.pending[32:]
 
+    def _coco(self, name: str, images, joint_world: dict, coco_draw: dict) -> dict:
+        """COCO keypoints of this frame per RGB camera (visibility from the camera's depth image); fills the COCO
+        files and `coco_draw` ({camera: (keypoints, bbox)} for the COCO images). -> `coco` block of the frame JSON."""
+        positions = annotations.posed(self.coco_points, joint_world)
+        depth = {cam: data for cam, kind, data in images if kind == "Depth"}
+        ext = "jpg" if self.cfg.get("rgb_format", "png") == "jpg" else "png"
+        cameras = {}
+        for cam, kind, data in images:
+            if kind != "RGB" or cam not in self.coco_files:
+                continue
+            h, w = np.asarray(data).shape[:2]
+            view, proj = _camera_matrices(self.cam_views[cam], w, h)
+            rgb_pts = coco.camera_points(positions, view, proj, w, h)
+            depth_img, depth_pts = None, None
+            if cam in depth and cam in self.depth_views:
+                depth_img = np.asarray(depth[cam], dtype=np.float32)
+                depth_img = depth_img.reshape(depth_img.shape[:2])
+                dh, dw = depth_img.shape
+                d_view, d_proj = _camera_matrices(self.depth_views[cam], dw, dh)
+                depth_pts = coco.camera_points(positions, d_view, d_proj, dw, dh)
+            kps = coco.keypoints(rgb_pts, (w, h), depth_pts, depth_img, self.coco_tol)
+            bbox, source = None, "replicator"
+            if cam in self.bbox_annots:
+                bbox = coco.bbox_from_replicator(self.bbox_annots[cam].get_data(), self.coco_category)
+            if bbox is None:
+                bbox, source = coco.bbox_from_keypoints(kps, (w, h)), "keypoints"
+            cameras[cam] = {"keypoints": kps, "bbox": bbox, "bbox_source": source,
+                            "visibility": "depth" if depth_img is not None else "in_image"}
+            self.coco_files[cam].add(self.frame, f"RGB/{name}.{ext}", (w, h), kps, bbox)
+            if self.coco_image:
+                coco_draw[cam] = (kps, bbox)
+        return coco.frame_block(self.coco_points, positions, cameras, self.ndigits)
+
     def close(self):
         for f in self.pending:
             f.result()
         self.pool.shutdown(wait=True)
         self.csv_file.close()
+        for cam, data in self.coco_files.items():
+            (self.out / cam / "coco_keypoints.json").write_text(json.dumps(data.content(), indent=1))
         return self.saved
 
 

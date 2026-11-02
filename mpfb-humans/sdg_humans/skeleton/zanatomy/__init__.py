@@ -62,7 +62,14 @@ class ZAnatomyLayer(SkeletonLayer):
         Xs_inv = np.linalg.inv(Xs)
         V_skel = V @ Xs_inv[:3, :3].T + Xs_inv[:3, 3]
 
-        result = fit(ref, V_skel, tris, bmi, self.layer_cfg)
+        identity = (ctx.metadata or {}).get("identity") or {}
+        subject = {"sex": str(dump["sex"]) if "sex" in dump.files else identity.get("sex"),
+                   "age_years": identity.get("age_years")}
+        landmarks = (ctx.metadata or {}).get("landmarks") or {}
+        for side in ("l", "r"):                    # skin ASIS (stage space) -> skeleton space, for the hip centres
+            p = (landmarks.get(f"asis_{side.upper()}") or {}).get("rest_position_m")
+            subject[f"asis_{side}"] = None if p is None else (np.array(p) @ Xs_inv[:3, :3].T + Xs_inv[:3, 3]).tolist()
+        result = fit(ref, V_skel, tris, bmi, self.layer_cfg, subject)
         result["points"] = {k: (np.array(p) @ Xs[:3, :3].T + Xs[:3, 3]).tolist() for k, p in result["points"].items()}
         m = result["metrics"]
         _LOG.info(f"{ctx.human_id}: skeleton fit in {m['seconds']}s, landmarks median "
@@ -83,6 +90,7 @@ class ZAnatomyLayer(SkeletonLayer):
         if m["bone_exposed_frac_approx"] > limit:
             warnings.append(f"skeleton: ~{m['bone_exposed_frac_approx']:.1%} of bone samples outside the skin "
                             f"(> {limit:.0%})")
+        warnings += [f"skeleton QA: {w}" for w in (m.get("qa") or {}).get("warnings", [])]
         anatomy = {"source": "zanatomy", "layer_version": self.version, "reference_version": ref.version,
                    "license": "CC-BY-SA-4.0", "bone_meshes": summary["bone_meshes"],
                    "count": len(summary["bone_meshes"]), "bone_triangles": summary["bone_triangles"],

@@ -22,7 +22,7 @@ default rig. Whether they stay joints in the USD depends on the skeletal layer
 | Vertebral bodies (internal, **oriented**) | `LM_C1 … LM_C7`, `LM_T1 … LM_T12`, `LM_L1 … LM_L5`, `LM_S1 … LM_S5` | nearest axial bone (`auto_axial`) |
 | Spinous processes on the skin (surface) | `LM_C1_surf … LM_S5_surf` | same as the vertebra |
 | Spine anchors | `LM_inion`, `LM_c7_spinous`, `LM_t7_spinous`, `LM_t12_spinous`, `LM_l4_spinous`, `LM_s1_spinous`, `LM_coccyx` | head / `auto_axial` / root |
-| Head | `LM_vertex`, `LM_glabella`, `LM_nasion`, `LM_chin`, `LM_tragus_L/R`, `LM_outer_canthus_L/R`, `LM_infraorbital_L/R` (orbitale), `LM_mastoid_L/R`, `LM_gonion_L/R` | head, jaw |
+| Head | `LM_vertex`, `LM_glabella`, `LM_nasion`, `LM_pronasale` (nose tip), `LM_chin`, `LM_ear_canal_L/R` (centre of the ear hole), `LM_tragus_L/R`, `LM_eye_centre_L/R` (eyeball centre), `LM_outer_canthus_L/R`, `LM_infraorbital_L/R` (orbitale), `LM_mastoid_L/R`, `LM_gonion_L/R` | head, jaw |
 | Trunk | `LM_jugular_notch`, `LM_sternal_angle`, `LM_xiphoid`, `LM_costal_margin_L/R`, `LM_navel`, `LM_pubic_symphysis` | `auto_axial`, root |
 | Shoulder girdle | `LM_acromion_L/R`, `LM_coracoid_L/R`, `LM_scapula_superior_angle_L/R`, `LM_scapula_spine_root_L/R`, `LM_scapula_inferior_angle_L/R` | shoulder01 |
 | Pelvis / hip | `LM_asis_L/R`, `LM_psis_L/R`, `LM_iliac_crest_L/R`, `LM_greater_trochanter_L/R` | pelvis, upperleg01 |
@@ -68,8 +68,11 @@ back = +Y, left = +X; distances scale with stature (`k = stature / 1.70 m`).
 | pubic symphysis | anterior midline at 0.515 of stature |
 | vertex, inion, nasion, glabella | highest midline vertex; posterior / anterior midline relative to eye height and the eye–vertex distance |
 | chin | lowest protruding anterior midline vertex below the mouth |
-| tragus, outer canthus, infraorbital | ear front at 0.11 × eye–vertex below eye height; next to the eye centre; 1.8 cm below the eye centre |
-| mastoid, gonion | offsets from the tragus (behind/below; 5 cm below, in front of the ear lobe) |
+| ear canal, tragus | from a pre-auricular seed (the cheek point in front of the ear at 0.11 × eye–vertex below eye height): **ear canal** = centre of the external ear canal opening = deepest point of the cavum conchae, i.e. the lowest laterally visible surface (max \|x\| per 2 mm bin, 3×3 smoothed) in the box 0.4–2.6 cm behind and 0.2–2.8 cm below the seed; **tragus** = most lateral vertex 0.3–1.1 cm in front of the canal at the same height. Recalibrated 2026-11-02: the old `tragus` anchor was the seed itself (on the cheek ~1 cm in front of the ear, ~1.5 cm too high) |
+| eye centre | not an anchor: least-squares sphere centre of the eye helper geometry (`helper-l-eye` / `helper-r-eye`), on which both generated and pack eyes sit |
+| pronasale | most anterior midline vertex between 0.1 and 0.6 × eye–vertex below eye height |
+| outer canthus, infraorbital | next to the eye centre; 1.8 cm below the eye centre |
+| mastoid, gonion | offsets from the pre-auricular seed (behind/below; 5 cm below, in front of the ear lobe) |
 | acromion, coracoid | vertex near the shoulder joint maximising `z + 0.5·|x|`; anterior 3.5 cm below it, at 0.78 × acromion x |
 | scapula superior angle / spine root / inferior angle | posterior-most at 0.824 / 0.808 / 0.745 of stature, 0.42 / 0.38 / 0.45 × acromion x |
 | costal margin | anterior at 0.668 of stature, midclavicular line (0.5 × acromion x) |

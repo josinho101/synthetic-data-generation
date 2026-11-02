@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import coco
 from . import sd as sdmod
 from .capture import cameras_for_sd, capture_disk_estimate, choose_group_options, every_n_frames
 from .config import ConfigError
@@ -48,9 +49,19 @@ def build_jobs(cfg: dict) -> dict:
         retarget = retarget_for(cfg, rig)
         log.info("Human %s: rig %s -> %s.yaml", human["id"], rig, retarget["config"])
         points = _annotation_points(human, meta, ann) if annotate else []
+        coco_points = _coco_points(human, meta, ann) if annotate and points and coco.enabled(ann) else []
         subjects.append(dict(human, chest_height_m=round(height, 4), height_cm=(meta.get("body") or {}).get("height_cm"),
-                             clothing=garments, rig=rig, retarget=retarget, annotation_points=points))
+                             clothing=garments, rig=rig, retarget=retarget, annotation_points=points,
+                             coco_points=coco_points))
     return {"humans_run": str(humans_run), "rooms_run": str(rooms_run), "humans": subjects, "rooms": rooms, "plans": plans}
+
+
+def _coco_points(human: dict, meta: dict, ann: dict) -> list:
+    """COCO-17 + neck keypoints of one human (coco.py)."""
+    points = coco.build_points(human["usd"], meta, ann)
+    log.info("Human %s: COCO keypoints (%d) from %s", human["id"], len(points),
+             ", ".join(f"{p['name']}={len(p['influences'])}j" for p in points[:5]) + ", ...")
+    return points
 
 
 def _overlay_on(cfg: dict) -> bool:
@@ -74,9 +85,9 @@ def _annotation_points(human: dict, meta: dict, ann: dict) -> list:
                                                                   skel.GetBindTransformsAttr().Get())}
     rest = heights(points, posed(points, bind), ndigits=int(ann.get("ndigits", 1)))
     v = rest.get("vertebrae", {})
-    log.info("Human %s: %d annotation points; rest heights cm: C7 %s, T7 %s, L5 %s, hip %s / %s, shoulder %s / %s",
-             human["id"], len(points), v.get("C7"), v.get("T7"), v.get("L5"),
-             *(rest.get(g, {}).get(s) for g in ("hip", "shoulder") for s in ("left", "right")))
+    log.info("Human %s: %d annotation points; rest heights cm: C7 %s, T7 %s, L5 %s, hip %s / %s, shoulder %s / %s, "
+             "eye %s / %s, ear %s / %s", human["id"], len(points), v.get("C7"), v.get("T7"), v.get("L5"),
+             *(rest.get(g, {}).get(s) for g in ("hip", "shoulder", "eye", "ear") for s in ("left", "right")))
     return points
 
 
@@ -135,8 +146,10 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
             v["capture"] = dict(capture_by_sd[v["sd"]], dir=str(Path(v["timeline"]).parent))
         need, free = capture_disk_estimate(cfg, visits), shutil.disk_usage(output_root).free
         log.info("Capture: about %.1f GB for %d visit(s), %.1f GB free on %s", need / 1e9, len(visits), free / 1e9, output_root)
-        log.info("Capture: annotations/<frame>.json %s; annotations drawn into RGB: %s",
-                 "on" if cfg["annotations"].get("enabled", True) else "off", "on" if _overlay_on(cfg) else "off")
+        log.info("Capture: annotations/<frame>.json %s; annotations drawn into RGB: %s; COCO keypoints: %s",
+                 "on" if cfg["annotations"].get("enabled", True) else "off", "on" if _overlay_on(cfg) else "off",
+                 ("on, images in <CAMERA>/COCO/" if (cfg["annotations"].get("coco") or {}).get("image", True) else "on")
+                 if coco.enabled(cfg["annotations"]) else "off")
         if need * 1.15 > free:
             log.error("[ERROR] not enough disk space for the capture: need about %.1f GB, %.1f GB free. Lower "
                       "capture.fps, use fewer cameras / streams, or free space", need / 1e9, free / 1e9)
@@ -154,7 +167,11 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
                          "sim_fps": cfg["isaac"].get("fps", 30), "every_n_frames": every_n_frames(cfg),
                          # annotations/<frame>.json written; overlay: the RGB images have the points drawn in
                          "annotations": bool(human["annotation_points"]),
-                         "overlay": bool(human["annotation_points"]) and _overlay_on(cfg)}
+                         "overlay": bool(human["annotation_points"]) and _overlay_on(cfg),
+                         # COCO keypoints in annotations/<frame>.json and <CAMERA>/coco_keypoints.json
+                         "coco": bool(human["coco_points"]),
+                         "coco_images": bool(human["coco_points"])
+                         and bool((cfg["annotations"].get("coco") or {}).get("image", True))}
                         if sd_name in capture_by_sd else None),
             "visits": {f"{v['exam']}/{v['room']['id']}": {"status": "pending", "timeline": v["timeline"]}
                        for v in visits if v["sd"] == sd_name},

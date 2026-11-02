@@ -130,7 +130,9 @@ def validate(cfg: dict) -> list:
         if str(retarget.get("root_joint_name", "SkelOrigin")).lower() == "root":
             errors.append(f"{name}.root_joint_name must differ from MPFB's 'root' (case-insensitive)")
     from .annotations import validate_annotations
+    from .coco import validate_coco
     errors += validate_annotations(cfg["annotations"])
+    errors += validate_coco(cfg["annotations"].get("coco") or {})
     return errors
 
 

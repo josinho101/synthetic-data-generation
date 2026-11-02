@@ -30,7 +30,9 @@ Every visit is **captured** from the room cameras (RGB and depth, `capture.fps` 
 `run-<timestamp>/SD.xxxxx/<EXAM>/<CAMERA>/RGB`, `/Depth` and `/Depth_Preview` ([10](docs/10_capture.md)). The side-on D455 cameras near the X-ray
 machine are split between patients (`LEFT 50 % / RIGHT 50 %`, balanced across runs).
 Every captured frame also gets `annotations/<frame>.json`: the height in cm above the floor of each vertebra (C1–L5),
-the hips (greater trochanter) and the shoulders (acromion), read from the animated skeleton. The same points are
+the hips (greater trochanter), the shoulders (acromion), the eyes (eyeball centre) and the ears (centre of the ear
+hole), read from the animated skeleton, plus COCO-17 + neck keypoints per camera
+([10.6](docs/10_capture.md#106-coco-keypoints)) with a COCO file per camera and a separate `COCO/` image. The same points are
 **drawn into the RGB images** by default, so those images are not clean. `--no-overlay` keeps them clean
 ([10.5](docs/10_capture.md#105-anatomy-annotations)).
 
@@ -100,7 +102,7 @@ output/sdg/
         └── CHEST/                    one folder per exam (later SPINE/)
             ├── timeline.txt          one line per patient action
             ├── frames.csv            captured frame -> simulated time, step, FOV light
-            ├── annotations/000001.json …   vertebra / hip / shoulder heights (cm) per captured frame
+            ├── annotations/000001.json …   vertebra / hip / shoulder / eye / ear heights (cm), COCO keypoints per captured frame
             └── FAR_LEFT/{RGB,Depth,Depth_Preview}/ …   one folder per recorded camera
 ```
 
@@ -138,7 +140,7 @@ The `t=` value is simulation time since the patient was loaded. The first column
 | `configs/retarget_zanatomy.yaml` | Z-Anatomy joint → behavior "Human" rig tag map (current humans) |
 | `configs/retarget_mpfb.yaml` | MPFB joint → behavior "Human" rig tag map (older / MPFB-rig humans) |
 | `configs/capture.yaml` | cameras, streams, fps of the image capture |
-| `configs/annotations.yaml` | per-frame vertebra / hip / shoulder heights; overlay in the RGB images (`overlay.enabled`) |
+| `configs/annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights; overlay in the RGB images (`overlay.enabled`); COCO keypoints (`coco`) |
 
 **Adding the spine exams later** needs only configuration: define the projections in `poses.yaml` (for example
 `T_PA`, `T_LLAT`, `L_PA` with their facing and arm poses), then add `SPINE: [T_PA, T_LLAT, T_RLAT, L_PA, L_LLAT, L_RLAT]`

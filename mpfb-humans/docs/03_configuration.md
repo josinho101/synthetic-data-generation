@@ -249,7 +249,7 @@ skeletal layers (or `skeleton.zanatomy.keep_landmark_joints: true`), see 3.7.
 | `spine_shape.kyphosis_deg` | T4–T12 Cobb angle: `mean_at_20` + `per_year_after_20` × (age − 20), `sd`, clamped to [`min`, `max`] |
 | `spine_shape.lordosis_deg` | L1–S1 Cobb angle: `mean`, `sd`, `min`, `max` |
 | `spine_shape.scoliosis` | probability `prevalence_at_40` + `per_year_after_40` × (age − 40); Cobb in `cobb_range_deg`; apex from `apex_levels` |
-| `heights_from_landmarks` | landmark → metadata key for heights above the floor (e.g. `tragus_L: ear_height_left_cm`) |
+| `heights_from_landmarks` | landmark → metadata key for heights above the floor (e.g. `ear_canal_L: ear_height_left_cm`, `eye_centre_L: eye_height_left_cm`) |
 
 Add a landmark, e.g. the 7th rib tip on the left: add `rib7_L: <vertex id>` under `anchors`
 (find the ID in Blender, see 06), add `rib7_{side}: spine04` under `parent_bones`, and optionally

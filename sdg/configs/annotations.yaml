@@ -8,13 +8,19 @@
 # Points move with the animated skeleton:
 #   vertebrae  mid-point of each vertebra = bounding-box centre of its Z-Anatomy bone mesh (<mesh_prefix><level>),
 #              rigid to the joint vertebra_<level>
-#   landmarks  a point of <id>.json -> anatomy.points_m (fitted bony landmark, metres), rigid to `joint`
+#   landmarks  one `source` per point:
+#     bone         <id>.json -> anatomy.points_m.<point> (fitted bony landmark), rigid to `joint`
+#     skin         <id>.json -> landmarks.<point> (skin landmark) = nearest vertex of the body mesh, moved with that
+#                  vertex's own skin weights, so it stays exactly on the rendered skin
+#     mesh_centre  sphere-fit centre of the skinned mesh `mesh` (e.g. eye_L), moved with its skin weights;
+#                  `check` = a landmark of <id>.json it should match (warning above 2 mm)
 # Humans with another rig (MPFB) have no vertebra bones: they get no annotations (a warning per human).
 # -----------------------------------------------------------------------------
 enabled: true                     # write annotations/<frame>.json
 ndigits: 1                        # cm decimals
 vertebrae: [C1, C2, C3, C4, C5, C6, C7, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, L1, L2, L3, L4, L5]
 mesh_prefix: bone_vertebra_       # bone mesh of vertebra <level>: <mesh_prefix><level>, joint vertebra_<level>
+body_mesh: base                   # skinned body mesh of the human (skin landmarks)
 landmarks:
   hip:                            # greater trochanter
     left:  {point: greater_trochanter_l, joint: femur_L}
@@ -22,6 +28,12 @@ landmarks:
   shoulder:                       # acromion
     left:  {point: acromion_l, joint: scapula_L}
     right: {point: acromion_r, joint: scapula_R}
+  eye:                            # eyeball centre
+    left:  {source: mesh_centre, mesh: eye_L, check: eye_centre_L}
+    right: {source: mesh_centre, mesh: eye_R, check: eye_centre_R}
+  ear:                            # centre of the ear hole (external ear canal opening)
+    left:  {source: skin, point: ear_canal_L}
+    right: {source: skin, point: ear_canal_R}
 
 # Drawn into RGB/<frame>.png|jpg. With the overlay on, the RGB images are NOT clean training images.
 # Off: --no-overlay or --set annotations.overlay.enabled=false (the JSON files are still written).
@@ -35,4 +47,57 @@ overlay:
     vertebrae: [255, 215, 0]
     hip: [0, 200, 255]
     shoulder: [255, 80, 200]
+    eye: [80, 255, 120]
+    ear: [255, 140, 40]
     text: [255, 255, 255]
+
+# -----------------------------------------------------------------------------
+# COCO-17 person keypoints + neck (sdg_xray/coco.py). Per frame: annotations/<frame>.json -> coco (3D keypoints and,
+# per camera, [x, y, v] + bbox); per exam and camera: <CAMERA>/coco_keypoints.json (COCO person_keypoints format);
+# with `image`: <CAMERA>/COCO/<frame>.png = the clean frame with the keypoint skeleton drawn (YOLO-pose style).
+# COCO keypoints are joint centres, not the clinical surface points above. v: 0 outside the image, 1 occluded
+# (the depth image shows a surface more than depth_tolerance_m in front of the keypoint), 2 visible.
+# -----------------------------------------------------------------------------
+coco:
+  enabled: true                   # --no-coco or --set annotations.coco.enabled=false
+  image: true                     # write <CAMERA>/COCO/<frame>.png
+  category: person
+  bbox: replicator                # replicator (tight box of the visible person, bounding_box_2d_tight) | keypoints
+  keypoints:                      # COCO order + neck; sources as in landmarks (+ midpoint)
+    nose:           {source: skin, point: pronasale}
+    left_eye:       {source: mesh_centre, mesh: eye_L}
+    right_eye:      {source: mesh_centre, mesh: eye_R}
+    left_ear:       {source: skin, point: ear_canal_L}
+    right_ear:      {source: skin, point: ear_canal_R}
+    left_shoulder:  {point: glenohumeral_l, joint: humerus_L}
+    right_shoulder: {point: glenohumeral_r, joint: humerus_R}
+    left_elbow:     {point: elbow_l, joint: ulna_L}
+    right_elbow:    {point: elbow_r, joint: ulna_R}
+    left_wrist:     {point: wrist_l, joint: carpus_L}
+    right_wrist:    {point: wrist_r, joint: carpus_R}
+    left_hip:       {point: hip_l, joint: femur_L}          # femoral head centre
+    right_hip:      {point: hip_r, joint: femur_R}
+    left_knee:      {point: knee_l, joint: tibia_L}
+    right_knee:     {point: knee_r, joint: tibia_R}
+    left_ankle:     {point: ankle_l, joint: talus_L}
+    right_ankle:    {point: ankle_r, joint: talus_R}
+    neck:           {source: midpoint, of: [left_shoulder, right_shoulder]}   # alternative: {point: iv_C7_T1, joint: vertebra_C7}
+  depth_tolerance_m:              # how far under the visible surface a keypoint may lie and still count as visible
+    nose: 0.02
+    left_eye: 0.03
+    right_eye: 0.03
+    left_ear: 0.02
+    right_ear: 0.02
+    left_shoulder: 0.07
+    right_shoulder: 0.07
+    left_elbow: 0.05
+    right_elbow: 0.05
+    left_wrist: 0.04
+    right_wrist: 0.04
+    left_hip: 0.12
+    right_hip: 0.12
+    left_knee: 0.06
+    right_knee: 0.06
+    left_ankle: 0.05
+    right_ankle: 0.05
+    neck: 0.09

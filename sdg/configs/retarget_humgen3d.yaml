@@ -1,0 +1,79 @@
+# -----------------------------------------------------------------------------
+# HumGen3D rig (../hg-humans/make_hg_human.py, <id>.json -> skeleton.rig: humgen3d; Rigify metarig joint names as
+# Blender's USD exporter writes them: "spine.001" -> spine_001, "thigh.L" -> thigh_L)
+# -> Isaac behavior "Human" rig retarget tags (omni.anim.retarget). Picked per human by isaac.retarget_maps.
+# The metarig's top joint "spine" sits at the pelvis; run_exam.py inserts the identity joint SkelOrigin above it.
+# The rig has a single neck joint (no Neck2 tag). Breast, heel and the face / FACS joints are untagged and keep their
+# rest pose relative to their parent.
+# -----------------------------------------------------------------------------
+root_joint_name: SkelOrigin
+
+# HumGen3D humans face -Y with Z up (exported Z up, forward -Y). Set explicitly; never auto-detected.
+up_axis: Z
+forward_axis: MINUS Y
+
+tags:
+  Hips: spine
+  Spine1: spine_001
+  Spine2: spine_002
+  Chest: spine_003
+  Neck1: neck
+  Head: head
+  LeftEye: eyeball_L
+  RightEye: eyeball_R
+
+  LeftShoulder: shoulder_L
+  LeftArm: upper_arm_L
+  LeftForeArm: forearm_L
+  LeftHand: hand_L
+  LeftLeg: thigh_L
+  LeftShin: shin_L
+  LeftFoot: foot_L
+  LeftToeBase: toe_L
+  LeftHandThumb1: thumb_01_L
+  LeftHandThumb2: thumb_02_L
+  LeftHandThumb3: thumb_03_L
+  LeftHandIndex1: palm_01_L
+  LeftHandIndex2: f_index_01_L
+  LeftHandIndex3: f_index_02_L
+  LeftHandIndex4: f_index_03_L
+  LeftHandMiddle1: palm_02_L
+  LeftHandMiddle2: f_middle_01_L
+  LeftHandMiddle3: f_middle_02_L
+  LeftHandMiddle4: f_middle_03_L
+  LeftHandRing1: palm_03_L
+  LeftHandRing2: f_ring_01_L
+  LeftHandRing3: f_ring_02_L
+  LeftHandRing4: f_ring_03_L
+  LeftHandPinky1: palm_04_L
+  LeftHandPinky2: f_pinky_01_L
+  LeftHandPinky3: f_pinky_02_L
+  LeftHandPinky4: f_pinky_03_L
+
+  RightShoulder: shoulder_R
+  RightArm: upper_arm_R
+  RightForeArm: forearm_R
+  RightHand: hand_R
+  RightLeg: thigh_R
+  RightShin: shin_R
+  RightFoot: foot_R
+  RightToeBase: toe_R
+  RightHandThumb1: thumb_01_R
+  RightHandThumb2: thumb_02_R
+  RightHandThumb3: thumb_03_R
+  RightHandIndex1: palm_01_R
+  RightHandIndex2: f_index_01_R
+  RightHandIndex3: f_index_02_R
+  RightHandIndex4: f_index_03_R
+  RightHandMiddle1: palm_02_R
+  RightHandMiddle2: f_middle_01_R
+  RightHandMiddle3: f_middle_02_R
+  RightHandMiddle4: f_middle_03_R
+  RightHandRing1: palm_03_R
+  RightHandRing2: f_ring_01_R
+  RightHandRing3: f_ring_02_R
+  RightHandRing4: f_ring_03_R
+  RightHandPinky1: palm_04_R
+  RightHandPinky2: f_pinky_01_R
+  RightHandPinky3: f_pinky_02_R
+  RightHandPinky4: f_pinky_03_R

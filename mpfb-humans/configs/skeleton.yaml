@@ -18,6 +18,25 @@ zanatomy:
   breadth_bound: 0.40                 # bone breadth / depth scale within 0.67..1.49 (frame size varies more)
   normal_bmi: 23.5                    # soft-tissue depths are for this BMI; scaled by BMI / normal_bmi (0.7..1.8)
   thin_tissue_mm: 8.0                 # bony sites with <= this depth (shin, skull, malleoli) scale only by sqrt
+  tissue_by_sex:                      # published sex-specific soft-tissue depths (replace / extend the BMI scaling)
+    greater_trochanter:               # lateral hip, mm = a * BMI + b. Dufour et al. 2012, Osteoporos Int 23:513
+      type: bmi_linear                # (Framingham, DXA); equations as corrected in the erratum,
+      female: [3.4795, -38.015]       # Osteoporos Int 25:1657 (2014), doi 10.1007/s00198-014-2686-5
+      male: [2.3415, -33.444]         # (BMI 23.5: women ~44 mm, men ~22 mm)
+      min_mm: 8.0
+    iliac_crest:                      # Town et al. 2023, PLoS ONE 18:e0283012 (DXA): sex term of the older-adult
+      type: offset                    # (36-65 y) equations, male -1.29 / -1.31 cm (R / L) -> women +13 mm; the
+      female_mm: 13.0                 # younger-adult (16-35 y) equations have no sex term
+      male_mm: 0.0
+      min_age: 36
+  depth_bones: [pelvis, sacrum]       # bones with their own depth (Z) scale; others: depth = breadth scale
+  hip_centre:                         # femoral heads at the Harrington et al. 2007 (J Biomech 40:595) hip-joint width:
+    enabled: true                     # 0.33 x inter-ASIS + 7.3 mm each side of mid-ASIS (skin ASIS landmarks; the
+    weight: 5.0                       # regression is sex-independent, Hara et al. 2016 Sci Rep 6:37707). Width only:
+                                      # its AP / vertical terms depend on skin vs bone depth, the joint prior keeps them
+  qa:                                 # anatomy.fit.qa warnings
+    hip_width_mm: 10.0                # fitted hip-joint width vs Harrington 2007
+    trochanter_tissue_mm: 10.0        # actual vs target soft tissue over the greater trochanter
   contain_ramp: [100, 150]            # containment loss fades in over these iterations (after the skeleton is placed)
   weights:                            # loss weights
     joint: 1.0                        # joint prior (rig joint from its ring of skin vertices)

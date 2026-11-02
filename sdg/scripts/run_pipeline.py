@@ -50,6 +50,8 @@ def parse_args(argv=None):
     parser.add_argument("--no-capture", action="store_true", help="animate only, no image capture (capture.enabled)")
     parser.add_argument("--no-overlay", action="store_true",
                         help="do not draw the annotations into the RGB images (annotations.overlay.enabled)")
+    parser.add_argument("--no-coco", action="store_true",
+                        help="no COCO keypoints / COCO images (annotations.coco.enabled)")
     parser.add_argument("--keep-open", action="store_true", help="GUI: keep Isaac Sim open after the last visit")
     parser.add_argument("--set", action="append", metavar="KEY=VALUE", default=[],
                         help="override any config value, e.g. --set poses.timing.fov_on_s=2 (repeatable)")
@@ -72,6 +74,7 @@ def main(argv=None) -> int:
             "isaac.keep_open": True if args.keep_open else None,
             "capture.enabled": False if args.no_capture else None,
             "annotations.overlay.enabled": False if args.no_overlay else None,
+            "annotations.coco.enabled": False if args.no_coco else None,
         })
         cfg = load_config(args.config, overrides)
         exams = cfg["run"]["exams"]

@@ -194,6 +194,19 @@ def _validate_skeleton(errors, skel):
         if not isinstance(overrides, dict) or not all(isinstance(k, str) and isinstance(v, str) and k != v
                                                       for k, v in overrides.items()):
             errors.append("skeleton.zanatomy.rig_parent_overrides: must map bone -> a different parent bone")
+        for name, rule in (za.get("tissue_by_sex") or {}).items():
+            where = f"skeleton.zanatomy.tissue_by_sex.{name}"
+            kind = (rule or {}).get("type", "bmi_linear")
+            if kind == "bmi_linear":
+                if not all(isinstance(rule.get(s), list) and len(rule[s]) == 2 for s in ("female", "male")):
+                    errors.append(f"{where}: bmi_linear needs female: [a, b] and male: [a, b]")
+            elif kind == "offset":
+                if not all(isinstance(rule.get(f"{s}_mm", 0), (int, float)) for s in ("female", "male")):
+                    errors.append(f"{where}: offset needs numeric female_mm / male_mm")
+            else:
+                errors.append(f"{where}.type: must be bmi_linear or offset")
+        if not isinstance(za.get("depth_bones", []), list):
+            errors.append("skeleton.zanatomy.depth_bones: must be a list of bone names")
 
 
 def validate(cfg: dict) -> list:

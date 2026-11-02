@@ -1,20 +1,29 @@
 """Anatomy annotations of the captured frames (pxr only: usd-core or Isaac's Python; PIL only for the overlay).
 
-Points (configs/annotations.yaml) are fixed on a skeleton joint, so they follow the animated body:
-  vertebrae  mid-point of each vertebra = bounding-box centre of its Z-Anatomy bone mesh (rigid to vertebra_<level>)
-  landmarks  hip = greater trochanter, shoulder = acromion, from <id>.json -> anatomy.points_m
+Points (configs/annotations.yaml) follow the animated body. Every landmark has a `source`:
+  vertebrae    mid-point of each vertebra = bounding-box centre of its Z-Anatomy bone mesh (rigid to vertebra_<level>)
+  bone         a point of <id>.json -> anatomy.points_m (fitted bony landmark), rigid to `joint`
+               (hip = greater trochanter, shoulder = acromion)
+  skin         a point of <id>.json -> landmarks (MPFB skin landmark, e.g. ear_canal_L = centre of the ear hole),
+               taken as the nearest vertex of the body mesh and moved with that vertex's own skin weights
+               (linear-blend skinning, as the renderer does), so it stays exactly on the rendered skin
+  mesh_centre  sphere-fit centre of a skinned mesh (eye_L = eyeball centre), moved with the mesh's skin weights
 
-build_points() runs on the host and stores each point as an offset in its joint's bind frame. In Isaac, posed()
-moves the offsets with the joints' animated world matrices; heights() gives cm above the floor for
-annotations/<frame>.json, and project() / draw_overlay() draw them into the RGB images.
+build_points() runs on the host and stores each point as influences [(joint, weight, offset in the joint's bind
+frame)], in skeleton space (the SkelRoot's own transform, e.g. the footwear lift, is applied by the animated root,
+not baked into the offsets). In Isaac, posed() moves the offsets with the joints' animated world matrices; heights()
+gives cm above the floor for annotations/<frame>.json, and project() / draw_overlay() draw them into the RGB images.
 All matrices are Gf row-vector matrices (p_world = p_local * M), as in UsdSkel and Gf.Frustum.
 """
 
 from .config import ConfigError
 
-GROUPS = ("vertebrae", "hip", "shoulder")
+GROUPS = ("vertebrae", "hip", "shoulder", "eye", "ear")
+SOURCES = ("bone", "skin", "mesh_centre")
 SIDE_LABEL = {"left": "L", "right": "R"}
-LABEL = {"hip": "Hip", "shoulder": "Sho"}
+LABEL = {"hip": "Hip", "shoulder": "Sho", "eye": "Eye", "ear": "Ear"}
+SKIN_MATCH_M = 0.002          # a skin landmark must lie this close to a vertex of the body mesh
+EYE_MATCH_M = 0.002           # mesh_centre vs the metadata landmark of the same name (warning only)
 
 
 # ----------------------------------------------------------------------------------------------------------- config
@@ -29,8 +38,19 @@ def validate_annotations(ann: dict) -> list:
             errors.append(f"annotations.landmarks.{group}: unknown group (allowed {', '.join(GROUPS[1:])})")
             continue
         for side, spec in (sides or {}).items():
-            if side not in SIDE_LABEL or not isinstance(spec, dict) or not spec.get("point") or not spec.get("joint"):
-                errors.append(f"annotations.landmarks.{group}.{side}: needs left/right with point and joint")
+            where = f"annotations.landmarks.{group}.{side}"
+            if side not in SIDE_LABEL or not isinstance(spec, dict):
+                errors.append(f"{where}: needs left/right with a point spec")
+                continue
+            source = spec.get("source", "bone")
+            if source not in SOURCES:
+                errors.append(f"{where}.source: {source!r} (allowed {', '.join(SOURCES)})")
+            elif source == "bone" and not (spec.get("point") and spec.get("joint")):
+                errors.append(f"{where}: source bone needs point and joint")
+            elif source == "skin" and not spec.get("point"):
+                errors.append(f"{where}: source skin needs point (a landmark of <id>.json)")
+            elif source == "mesh_centre" and not spec.get("mesh"):
+                errors.append(f"{where}: source mesh_centre needs mesh (e.g. eye_L)")
     overlay = ann.get("overlay") or {}
     known = {"enabled", "marker_radius_px", "font_size_px", "label_vertebrae", "frame_number", "colors"}
     errors += [f"annotations.overlay.{k}: unknown key" for k in overlay if k not in known]
@@ -47,60 +67,171 @@ def validate_annotations(ann: dict) -> list:
 
 # ----------------------------------------------------------------------------------------------------------- points
 def build_points(usd_path, meta: dict, ann: dict) -> list:
-    """[{group, name, label, joint, offset [x, y, z]}] for one human; [] when its rig has no vertebra bones.
+    """[{group, name, label, influences: [{joint, weight, offset [x, y, z]}]}] for one human; [] when its rig has no
+    vertebra bones.
 
-    `offset` is the point in its joint's bind frame (metres). Raises ConfigError for a landmark or joint that is
-    missing in a Z-Anatomy human."""
-    from pxr import Gf, Usd, UsdGeom, UsdSkel
+    `offset` is the point in the joint's bind frame (metres, skeleton space). Raises ConfigError for a landmark, mesh
+    or joint that is missing in a Z-Anatomy human."""
+    from pxr import Gf
 
-    stage = Usd.Stage.Open(str(usd_path))
-    skel = next((UsdSkel.Skeleton(p) for p in stage.Traverse() if p.IsA(UsdSkel.Skeleton)), None)
-    if skel is None:
-        raise ConfigError(f"{usd_path}: no skeleton")
-    joints = [str(j) for j in skel.GetJointsAttr().Get()]
-    bind = {j.split("/")[-1]: Gf.Matrix4d(m) for j, m in zip(joints, skel.GetBindTransformsAttr().Get())}
+    rig = Rig(usd_path, meta, ann)
     prefix = ann.get("mesh_prefix", "bone_vertebra_")
-    meshes = {p.GetName(): p for p in stage.Traverse() if p.IsA(UsdGeom.Mesh) and p.GetName().startswith(prefix)}
     levels = list(ann.get("vertebrae") or [])
-    if not levels or not all(f"vertebra_{lv}" in bind for lv in levels):
+    if not levels or not all(f"vertebra_{lv}" in rig.bind for lv in levels):
         return []                                     # not an anatomical rig (e.g. MPFB): no vertebra joints
-
     points = []
     for level in levels:
-        mesh = meshes.get(f"{prefix}{level}")
+        mesh = rig.meshes.get(f"{prefix}{level}")
         if mesh is None:
             raise ConfigError(f"{usd_path}: bone mesh {prefix}{level} not found")
-        pts = UsdGeom.Mesh(mesh).GetPointsAttr().Get()
-        geom = UsdSkel.BindingAPI(mesh).GetGeomBindTransformAttr().Get() or Gf.Matrix4d(1.0)
         rng = Gf.Range3d()
-        for p in pts:
-            rng.UnionWith(geom.Transform(Gf.Vec3d(p)))
-        points.append(_point("vertebrae", level, level, f"vertebra_{level}", rng.GetMidpoint(), bind))
-    anatomy = (meta.get("anatomy") or {}).get("points_m") or {}
+        for p in _mesh_points(mesh):
+            rng.UnionWith(p)
+        points.append(_point("vertebrae", level, level, [(f"vertebra_{level}", 1.0)], rng.GetMidpoint(), rig.bind))
     for group, sides in (ann.get("landmarks") or {}).items():
         for side, spec in sides.items():
-            if spec["point"] not in anatomy:
-                raise ConfigError(f"{usd_path}: anatomy.points_m.{spec['point']} missing in the human's metadata")
-            points.append(_point(group, side, f"{LABEL.get(group, group)} {SIDE_LABEL[side]}", spec["joint"],
-                                 Gf.Vec3d(*anatomy[spec["point"]]), bind))
+            points.append(rig.point(group, side, f"{LABEL.get(group, group)} {SIDE_LABEL[side]}", spec))
     return points
 
 
-def _point(group, name, label, joint, world, bind) -> dict:
-    if joint not in bind:
-        raise ConfigError(f"annotation joint {joint!r} is not in the skeleton")
-    offset = bind[joint].GetInverse().Transform(world)
-    return {"group": group, "name": name, "label": label, "joint": joint, "offset": [float(v) for v in offset]}
+class Rig:
+    """One human's skeleton (binds, meshes, metadata) for turning landmark specs into annotation points."""
+
+    def __init__(self, usd_path, meta: dict, ann: dict):
+        from pxr import Gf, Usd, UsdGeom, UsdSkel
+        self.usd_path, self.ann = usd_path, ann
+        stage = Usd.Stage.Open(str(usd_path))
+        skel_prim = next((p for p in stage.Traverse() if p.IsA(UsdSkel.Skeleton)), None)
+        if skel_prim is None:
+            raise ConfigError(f"{usd_path}: no skeleton")
+        skel = UsdSkel.Skeleton(skel_prim)
+        self.stage, self.joints = stage, [str(j) for j in skel.GetJointsAttr().Get()]
+        self.bind = {j.split("/")[-1]: Gf.Matrix4d(m) for j, m in zip(self.joints, skel.GetBindTransformsAttr().Get())}
+        self.meshes = {p.GetName(): p for p in stage.Traverse() if p.IsA(UsdGeom.Mesh)}
+        # metadata points are in stage space (with the SkelRoot's transform, e.g. the footwear lift); binds are not
+        self.to_skel = UsdGeom.Xformable(skel_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).GetInverse()
+        self.anatomy = (meta.get("anatomy") or {}).get("points_m") or {}
+        self.landmarks = meta.get("landmarks") or {}
+        self._body = None
+
+    def point(self, group: str, name: str, label: str, spec: dict) -> dict:
+        from pxr import Gf
+        usd_path, source = self.usd_path, spec.get("source", "bone")
+        if source == "bone":
+            if spec["point"] not in self.anatomy:
+                raise ConfigError(f"{usd_path}: anatomy.points_m.{spec['point']} missing in the human's metadata")
+            world = self.to_skel.Transform(Gf.Vec3d(*self.anatomy[spec["point"]]))
+            return _point(group, name, label, [(spec["joint"], 1.0)], world, self.bind)
+        if source == "skin":
+            info = self.landmarks.get(spec["point"])
+            if not info or "rest_position_m" not in info:
+                raise ConfigError(f"{usd_path}: landmarks.{spec['point']} missing in the human's metadata "
+                                  "(rebuild the humans with the current mpfb-humans)")
+            if self._body is None:
+                self._body = _skin(self.meshes.get(self.ann.get("body_mesh", "base")), self.joints, usd_path)
+            body = self._body
+            target = self.to_skel.Transform(Gf.Vec3d(*info["rest_position_m"]))
+            i = min(range(len(body["points"])), key=lambda k: (body["points"][k] - target).GetLength())
+            gap = (body["points"][i] - target).GetLength()
+            if gap > SKIN_MATCH_M:
+                raise ConfigError(f"{usd_path}: skin landmark {spec['point']} is {gap * 1000:.1f} mm from the "
+                                  f"nearest body vertex (> {SKIN_MATCH_M * 1000:.0f} mm)")
+            return _point(group, name, label, body["influences"][i], body["points"][i], self.bind)
+        prim = next((p for n, p in self.meshes.items() if n == spec["mesh"] or n.endswith(f"_{spec['mesh']}")), None)
+        if prim is None:
+            raise ConfigError(f"{usd_path}: mesh {spec['mesh']} not found")
+        skin = _skin(prim, self.joints, usd_path)
+        centre = sphere_centre(skin["points"])
+        ref = self.landmarks.get(spec.get("check", ""), {}).get("rest_position_m")
+        if ref is not None:
+            gap = (self.to_skel.Transform(Gf.Vec3d(*ref)) - centre).GetLength()
+            if gap > EYE_MATCH_M:
+                import logging
+                logging.getLogger("sdg.annotations").warning("%s: %s centre is %.1f mm from landmarks.%s", usd_path,
+                                                             spec["mesh"], gap * 1000, spec["check"])
+        return _point(group, name, label, _mean_influences(skin["influences"]), centre, self.bind)
+
+
+def _mesh_points(prim) -> list:
+    """Mesh points in skeleton space (geomBindTransform applied)."""
+    from pxr import Gf, UsdGeom, UsdSkel
+    geom = UsdSkel.BindingAPI(prim).GetGeomBindTransformAttr().Get() or Gf.Matrix4d(1.0)
+    return [geom.Transform(Gf.Vec3d(p)) for p in UsdGeom.Mesh(prim).GetPointsAttr().Get()]
+
+
+def _skin(prim, skel_joints: list, usd_path) -> dict:
+    """{points: skeleton-space points, influences: per point [(joint leaf, weight)]} of a skinned mesh."""
+    from pxr import UsdSkel
+    if prim is None:
+        raise ConfigError(f"{usd_path}: skinned mesh not found")
+    binding = UsdSkel.BindingAPI(prim)
+    own = binding.GetJointsAttr()
+    names = [str(j).split("/")[-1] for j in (own.Get() if own and own.HasAuthoredValue() else skel_joints)]
+    ji, jw = binding.GetJointIndicesPrimvar(), binding.GetJointWeightsPrimvar()
+    if not ji or ji.Get() is None:
+        raise ConfigError(f"{usd_path}: {prim.GetPath()} has no skin weights")
+    idx, wts, n = list(ji.Get()), list(jw.Get()), ji.GetElementSize()
+    pts = _mesh_points(prim)
+    rigid = ji.GetInterpolation() == "constant"
+    influences = []
+    for k in range(len(pts)):
+        base = 0 if rigid else k * n
+        inf = [(names[idx[base + e]], float(wts[base + e])) for e in range(n) if wts[base + e] > 0.0]
+        total = sum(w for _, w in inf) or 1.0
+        influences.append([(j, w / total) for j, w in inf])
+    return {"points": pts, "influences": influences}
+
+
+def _mean_influences(per_point: list, keep: int = 4) -> list:
+    acc = {}
+    for inf in per_point:
+        for j, w in inf:
+            acc[j] = acc.get(j, 0.0) + w
+    top = sorted(acc.items(), key=lambda kv: -kv[1])[:keep]
+    total = sum(w for _, w in top) or 1.0
+    return [(j, w / total) for j, w in top]
+
+
+def sphere_centre(points):
+    """Least-squares sphere centre (Gf.Vec3d) of points: [2x 2y 2z 1] s = x^2 + y^2 + z^2 (normal equations)."""
+    from pxr import Gf
+    ata, atb = [[0.0] * 4 for _ in range(4)], [0.0] * 4
+    for p in points:
+        row = (2.0 * p[0], 2.0 * p[1], 2.0 * p[2], 1.0)
+        rhs = p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
+        for r in range(4):
+            atb[r] += row[r] * rhs
+            for c in range(4):
+                ata[r][c] += row[r] * row[c]
+    sol = Gf.Vec4d(*atb) * Gf.Matrix4d(*[v for r in ata for v in r]).GetInverse()     # symmetric: row = column
+    return Gf.Vec3d(sol[0], sol[1], sol[2])
+
+
+def _point(group, name, label, influences, world, bind) -> dict:
+    out = []
+    for joint, weight in influences:
+        if joint not in bind:
+            raise ConfigError(f"annotation joint {joint!r} is not in the skeleton")
+        offset = bind[joint].GetInverse().Transform(world)
+        out.append({"joint": joint, "weight": float(weight), "offset": [float(v) for v in offset]})
+    return {"group": group, "name": name, "label": label, "influences": out}
 
 
 def joints_needed(points) -> list:
-    return sorted({p["joint"] for p in points})
+    return sorted({i["joint"] for p in points for i in p["influences"]})
 
 
 def posed(points, joint_world: dict) -> list:
-    """World position (Gf.Vec3d, metres) of every point, from {joint leaf name: world Gf.Matrix4d}."""
+    """World position (Gf.Vec3d, metres) of every point, from {joint leaf name: world Gf.Matrix4d} (linear-blend
+    skinning over the point's influences)."""
     from pxr import Gf
-    return [joint_world[p["joint"]].Transform(Gf.Vec3d(*p["offset"])) for p in points]
+    out = []
+    for p in points:
+        acc = Gf.Vec3d(0.0, 0.0, 0.0)
+        for i in p["influences"]:
+            acc += joint_world[i["joint"]].Transform(Gf.Vec3d(*i["offset"])) * i["weight"]
+        out.append(acc)
+    return out
 
 
 def heights(points, positions, floor_z: float = 0.0, ndigits: int = 1) -> dict:

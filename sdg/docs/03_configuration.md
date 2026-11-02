@@ -14,7 +14,7 @@ anything starts, and errors end the run with exit code 2.
 | `retarget_zanatomy.yaml` | Z-Anatomy anatomical joint → behavior rig tag map, root joint, skeleton axes |
 | `retarget_mpfb.yaml` | MPFB joint → behavior rig tag map, inserted root joint, skeleton axes |
 | `capture.yaml` | image capture: cameras, streams, fps ([10](10_capture.md)) |
-| `annotations.yaml` | per-frame vertebra / hip / shoulder heights and their overlay in the RGB images |
+| `annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights and their overlay in the RGB images; COCO-17 + neck keypoints |
 
 ## 3.1 `run.yaml`
 
@@ -207,11 +207,21 @@ zanatomy_anatomical`). Humans with another rig get no annotations, and a warning
 | `ndigits` | `1` | decimals of the cm values |
 | `vertebrae` | `[C1 … L5]` (24) | vertebra levels. Point = mid-point of the vertebra (bounding-box centre of its bone mesh), moving with joint `vertebra_<level>` |
 | `mesh_prefix` | `bone_vertebra_` | name of the vertebra bone mesh: `<mesh_prefix><level>` |
-| `landmarks.hip.left/right` | `greater_trochanter_l/r` on `femur_L/R` | hip point (`point` = a key of `<id>.json → anatomy.points_m`, `joint` = the bone it moves with) |
+| `body_mesh` | `base` | skinned body mesh of the human (for `skin` points) |
+| `landmarks.<group>.left/right.source` | `bone` | `bone`: `point` = a key of `<id>.json → anatomy.points_m`, `joint` = the bone it moves with; `skin`: `point` = a key of `<id>.json → landmarks` (nearest body vertex, moved with its skin weights); `mesh_centre`: `mesh` = a skinned mesh (sphere-fit centre), optional `check` = a landmark it should match |
+| `landmarks.hip.left/right` | `greater_trochanter_l/r` on `femur_L/R` | hip point |
 | `landmarks.shoulder.left/right` | `acromion_l/r` on `scapula_L/R` | shoulder point |
+| `landmarks.eye.left/right` | `mesh_centre` of `eye_L/R` | eyeball centre |
+| `landmarks.ear.left/right` | `skin` `ear_canal_L/R` | centre of the ear hole |
 | `overlay.enabled` | `true` | draw the points into `RGB/<frame>.png`. **With the overlay on, the RGB images are not clean training images.** `--no-overlay` turns it off |
 | `overlay.marker_radius_px` | `4` | dot radius at 720 px image height (scaled with the image height) |
 | `overlay.font_size_px` | `14` | label size at 720 px image height |
 | `overlay.label_vertebrae` | `all` | `all` or `every_2nd` (every vertebra gets a dot either way) |
 | `overlay.frame_number` | `true` | `frame 000123` in the top-left corner |
-| `overlay.colors` | yellow / cyan / magenta / white | `vertebrae`, `hip`, `shoulder`, `text` as `[r, g, b]` |
+| `overlay.colors` | yellow / cyan / magenta / green / orange / white | `vertebrae`, `hip`, `shoulder`, `eye`, `ear`, `text` as `[r, g, b]` |
+| `coco.enabled` | `true` | COCO-17 + neck keypoints ([10.6](10_capture.md#106-coco-keypoints)); `--no-coco` turns them off |
+| `coco.image` | `true` | write `<CAMERA>/COCO/<frame>.png` (clean frame + keypoint skeleton) |
+| `coco.category` | `person` | COCO category name and the patient's semantic label (`class`) |
+| `coco.bbox` | `replicator` | `replicator` (tight box of the visible person) or `keypoints` (box around the labelled keypoints) |
+| `coco.keypoints.<name>` | see the file | the 18 keypoints in COCO order + `neck`; sources as for `landmarks`, plus `midpoint` (`of: [a, b]`) |
+| `coco.depth_tolerance_m.<name>` | 0.02–0.12 | how far under the visible surface a keypoint may lie and still be visible (v = 2) |
