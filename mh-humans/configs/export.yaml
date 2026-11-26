@@ -1,0 +1,16 @@
+output_root: ../output/humans          # run-<timestamp>/humans/<id>/ (relative to mh-humans/); sdg's default humans
+                                       # root, so sdg picks the newest run-* here (MetaHuman or MPFB) automatically
+raw_root: null                         # Unreal exports: null -> <run>/raw/<id>/ (kept with the run); or a folder
+id_prefix: MH
+id_digits: 4
+validate:
+  max_influences: 4
+preview:                        # <id>.png per human + run contact_sheet.png (same renderer and settings as mpfb-humans)
+  enabled: true
+  blender: blender
+  resolution: [512, 768]        # per view; front + left side are placed next to each other
+  engines: [BLENDER_EEVEE, BLENDER_EEVEE_NEXT, BLENDER_WORKBENCH]   # first available wins
+  background_rgb: "#d9dde3"
+  samples: 16
+  timeout_s: 300
+  contact_sheet_columns: 8

@@ -1,0 +1,137 @@
+# Copied from mpfb-humans/configs/clothing.yaml (sampler input: clothing variant per human). MetaHuman outfits are
+# chosen per sex and variant in configs/wardrobe.yaml; the MPFB garment ids below are not used.
+# -----------------------------------------------------------------------------
+# Clothing variants. Each variant = percentage + slots. Garments are picked by catalogue ID
+# (garment_catalog.yaml; renders in output/garment_catalog/): full outfits, or a top with jeans.
+# Which outfit, colour and shoes is randomised per human (seeded, reproducible).
+#
+# A slot is one of:
+#   asset:     fixed MHCLO path (relative to the project's assets/ dir, or absolute)
+#   garment:   an ID from garment_catalog.yaml (e.g. L06 = mindfront_male_trousers_1)
+#   mpfb_slot: keyword pick from installed MPFB clothes packs, same semantics as
+#              MPFB's randomization clothes slots:
+#                chance (0-100), include_any, include_male, include_female, exclude, pack
+#              (comma separated, case-insensitive substrings of the asset name)
+#   male: {slot} / female: {slot}      a different slot per sex (a missing sex = no garment)
+#   one_of: [{weight: w, ...slot...}]  one alternative picked by weight
+# Optional on any slot:
+#   recolor: <palette>   new colour from garment_colors.<palette> (shading / detail kept)
+# -----------------------------------------------------------------------------
+_shoes: &shoes                   # equal chance per shoe of the human's sex
+  male:
+    one_of:
+      - {garment: S01}           # mindfront oxford
+      - {garment: S03}           # mindfront monk strap
+      - {garment: S08}           # punkduck running shoes
+      - {garment: S11}           # culturalibre sneakers
+      - {garment: S25}           # shoes02
+  female:
+    one_of:
+      - {garment: S02}           # mindfront oxford
+      - {garment: S06}           # punkduck comfortable sneakers
+      - {garment: S07}           # punkduck tennis shoes
+      - {garment: S10}           # punkduck kill bill shoes
+      - {garment: S14}           # elvs flat shoe, buckle
+      - {garment: S18}           # dressupdoc ballet flat
+
+# false = every human is generated unclothed (no garments, no shoes; barefoot on the floor). The variants
+# below are then ignored, the clothing variant is recorded as "none" and usd_post authors no clothing holes.
+enabled: true
+
+variants:
+  full_outfit:                              # one mesh for top + bottom (removed as a whole)
+    pct: 50
+    slots:
+      full_body:
+        male:   {one_of: [{garment: F01}, {garment: F03}, {garment: F06}]}
+        female: {one_of: [{garment: F09}, {garment: F11}]}
+      feet: *shoes
+  top_and_jeans:                            # men: polo + classic jeans; women: sweater + tight jeans
+    pct: 50
+    slots:
+      upper_body:
+        male:   {garment: U07, recolor: shirt}
+        female: {one_of: [{garment: U13}, {garment: U14}]}
+      lower_body:
+        male:   {garment: L03}
+        female: {garment: L04}
+      feet: *shoes
+
+# Colour palettes for `recolor` (sRGB). The garment texture's shading and details are kept.
+garment_colors:
+  shirt:
+    white:      {pct: 30, rgb: "#f2f1ec"}
+    light_blue: {pct: 25, rgb: "#b9cfe6"}
+    pale_pink:  {pct: 10, rgb: "#ecc9cc"}
+    grey:       {pct: 10, rgb: "#a9abae"}
+    navy:       {pct: 10, rgb: "#2b3a5c"}
+    lavender:   {pct: 5,  rgb: "#c9c0e0"}
+    black:      {pct: 10, rgb: "#2a2a2c"}
+  tshirt:
+    white:      {pct: 25, rgb: "#f0efea"}
+    black:      {pct: 20, rgb: "#262628"}
+    grey:       {pct: 15, rgb: "#9fa1a4"}
+    navy:       {pct: 15, rgb: "#27324f"}
+    red:        {pct: 8,  rgb: "#a8323a"}
+    green:      {pct: 7,  rgb: "#4b6b4f"}
+    yellow:     {pct: 5,  rgb: "#e2c35c"}
+    sky:        {pct: 5,  rgb: "#7fb2d9"}
+  skirt:
+    black:      {pct: 35, rgb: "#1f1f21"}
+    navy:       {pct: 20, rgb: "#26304a"}
+    charcoal:   {pct: 20, rgb: "#45474b"}
+    grey:       {pct: 10, rgb: "#8a8c90"}
+    beige:      {pct: 10, rgb: "#c7b49a"}
+    burgundy:   {pct: 5,  rgb: "#5e2430"}
+
+mpfb_packs: []                  # optional: only pick mpfb_slot assets from these pack names
+
+# Gown fabric: colour + pattern ("stripes" = coloured vertical stripes on base_rgb, like the
+# classic hospital gown; "solid" = whole gown in rgb). Sleeve trim always stays base_rgb.
+gown_colors:
+  red_stripes:  {pct: 35, rgb: "#d24a5f", pattern: stripes, base_rgb: "#f6f3ee"}
+  blue_stripes: {pct: 25, rgb: "#4f79b8", pattern: stripes, base_rgb: "#f6f3ee"}
+  light_blue:   {pct: 20, rgb: "#a9c8e8", pattern: solid,   base_rgb: "#f6f3ee"}
+  green:        {pct: 10, rgb: "#9fcfb4", pattern: solid,   base_rgb: "#f6f3ee"}
+  white:        {pct: 10, rgb: "#f2f2ee", pattern: solid,   base_rgb: "#f6f3ee"}
+
+gown_thickness_cm: 0.3          # solidify thickness added at build time (double-sided look in Isaac Sim)
+
+# MHCLO fitting follows each body's surface; these build-time modifiers relax the fitted
+# gown so it drapes instead of showing body detail (applied before USD export).
+gown_shaping:
+  smooth_iterations: 4          # Smooth modifier repeat (0 = off)
+  smooth_factor: 0.5
+  inflate_cm: 0.5               # push outward along normals after smoothing
+  weight_smooth_iterations: 15  # blend skin weights over the lower gown (natural sway; 0 = off)
+  weight_smooth_below: 0.6      # ... for the lower 60 % of the gown height
+  edge_rings: 3                 # smoothing fades out over this many edge rings next to cut edges
+subdiv_levels: 0
+remove_hidden_body_faces: false # keep full body mesh under clothes (landmarks need the back surface)
+garment_texture_max_px: 1024   # MPFB garment colours are baked to textures of at most this size
+poke_through_clearance_cm: 0.3   # garment vertices closer than this to the skin are pushed out (no skin showing through)
+poke_through_max_edge_cm: 1.2    # garment edges near the skin are split to this length first (coarse garments on curved bodies)
+layer_offset_cm: 0.5            # outer garment of a top + bottom pair is pushed out by this (no poke-through)
+hide_body_under: [feet]         # body vertices inside these garments are removed at export (no feet poking through shoes)
+
+# Some shoe assets include a sock that is textured light grey (looks like a white patch above the
+# shoe). Its light, unsaturated pixels are recoloured to a sock colour (shading kept).
+# "nude" = the human's skin albedo, slightly darkened (sheer stockings).
+sock_recolor:
+  assets: [mindfront_shoes_oxford_male, mindfront_shoes_oxford_female,
+           mindfront_shoes_monk_strap_male, mindfront_shoes_monk_strap_female]
+  colors:
+    male:   {black: 45, navy: 25, charcoal: 30}
+    female: {black: 40, nude: 40, charcoal: 20}
+  rgb: {black: "#1b1b1d", navy: "#1f2638", charcoal: "#3a3b3e"}
+  max_saturation: 0.15            # pixels below this saturation ...
+  min_value: 0.55                 # ... and above this brightness are sock
+
+# What to do when a slot cannot be satisfied (missing file / no matching pack asset):
+#   skip_slot : log a WARNING and continue without that piece
+#   error     : fail the human
+fallback_if_missing: skip_slot
+
+# Used when a variant ends up with no garment at all (e.g. a garment is not installed). full_outfit also
+# needs the clothes packs: without them humans stay unclothed (point this at a variant with a gown asset: instead).
+fallback_variant: full_outfit

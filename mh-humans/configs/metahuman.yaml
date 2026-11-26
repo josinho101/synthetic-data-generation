@@ -1,0 +1,167 @@
+# -----------------------------------------------------------------------------
+# Parametric MetaHuman: an mpfb-sampled identity (configs/population.yaml + appearance.yaml, mpfb sampler) ->
+# a NEW MetaHuman character (no preset): face sampled from the face-model prior, body constraints, skin, eyes,
+# grooms, outfit.
+#
+#   sex                -> face prior of that sex + Masculine/Feminine body value
+#   height, somatotype -> Height / Fat / Muscularity body constraints
+#   skin tone (MST)    -> skin tone u; skin texture variants sampled
+#   hair style / colour-> hair wardrobe item + card colour; age -> grey hair / balding (no MetaHuman age control)
+#   MPFB face targets  -> not used (MetaHuman has its own face model)
+# -----------------------------------------------------------------------------
+
+face:
+  model: null                    # null = assets/face_model/face_model.json (scripts/build_face_model.py)
+  method: pca                    # pca: sample along the directions the 29 scanned faces vary together (regions and
+                                 # left / right stay consistent); "independent" (old) drew every value on its own and
+                                 # gave mismatched eyes (up to 1 cm height difference between sides)
+  shape_scale: 0.8               # x the natural spread of each PCA component
+  placement_scale: 0.7           # "independent" method only
+  truncate: 2.5                  # z-scores clipped to +-truncate (no extreme faces)
+  symmetry: 1.0                  # left / right patch placements mirrored (scans differ by ~0.5 mm between sides)
+  # scans left out of the face model (scripts/build_face_model.py; re-run it after changing this list).
+  # 2026-11-26 user: drop the old scans and the very dark ones (face albedo L* < 30 measured on the preset textures;
+  # Mateo 27.5 and Sunita 28.0 also dropped by the user).
+  exclude_scans:
+    old: [Grace, Sook-ja, Walter]
+    dark: [Isaiah, Mikel, Zuri, Asha, Cameron, Omari, Dominic, Ada, Mateo, Sunita]
+  per_sex:                       # 2026-11-26: women read masculine (strong jaw / brow): a 2.5-sigma draw moves ~6 of
+                                 # the 12.9 gap between the female and male means. no_cross drops the part of the draw
+                                 # that points to the other sex; push shifts along female-male axis (x gap).
+    female: {shape_scale: 0.65, no_cross: true, push: 0.2}
+    male: {no_cross: true, push: 0.0}
+
+body:
+  height_constraint_ratio: 1.0   # measured stature / Unreal "Height" target (new character: 161.5 -> 162.0 cm)
+  masculine_feminine:            # Unreal body constraint, -2 (masculine) .. 2 (feminine), uniform per sex
+    female: [1.0, 1.8]           # was [0.3, 1.1]: builds looked masculine (shoulders / hips)
+    male: [-1.5, -0.6]
+  # Build: the target is the BMI the mpfb body would have (mpfb_bmi, fitted on 10 mpfb humans, rms 0.6), the
+  # Muscularity follows the mpfb muscle macro, and Fat is solved so the MetaHuman reaches the target BMI with the
+  # MetaHuman BMI response (metahuman_bmi: BMI = intercept + fat*F + fat2*F^2 + muscularity*M + masculine_feminine*MF,
+  # fitted on the 8 trial builds of 2026-11-24, rms 0.16 BMI).
+  mpfb_bmi: {intercept: 18.83, weight: 11.06, muscle: -7.39, proportions: -1.57, male: 3.98}
+  bmi_clip: [16.0, 40.0]
+  metahuman_bmi: {intercept: 26.591, fat: 5.422, fat2: 0.244, muscularity: 4.538, masculine_feminine: -2.296}
+  muscularity_from_muscle: {scale: 1.5, clip: [-1.5, 1.5]}
+  fat_clip: [-2.7, 2.7]
+
+skin:
+  # Monk skin tone 1..10 -> skin tone u (0 light .. 1 dark), piecewise linear. 2026-11-26: the old linear map
+  # [[1, 0.15], [10, 0.97]] made MST 2-4 look tan; light tones are now lighter, dark tones unchanged.
+  u_from_mst: [[1, 0.03], [3, 0.12], [5, 0.33], [7, 0.62], [10, 0.97]]
+  v: [0.2, 0.9]                  # undertone, uniform
+  body_texture_index: [1, 8]     # texture-synthesis variants (uniform integers, inclusive)
+  face_texture_index: [0, 152]   # used only when face_texture is null
+  # Face skin texture (FaceTextureIndex 0..152) chosen from Epic's labels per texture (assets/face_model/
+  # texture_attributes.json, copied from TextureSynthesis/TS-1.3-F_UE_res-1024_nchr-153): wrinkle level by age, beard
+  # stubble only for men. 2026-11-26: random indices gave a 37-year-old woman wrinkles and women beard stubble.
+  face_texture:
+    attributes: null             # null = assets/face_model/texture_attributes.json
+    wrinkles_by_age:             # [max age, {level: weight}], first row whose max age >= age
+      - [34, {Low: 1}]
+      - [49, {Low: 0.6, Medium: 0.4}]
+      - [200, {Low: 0.2, Medium: 0.5, High: 0.3}]
+    stubble:                     # allowed Face Stubble levels per sex
+      female: [None]
+      male: [None, Low, Medium, High]
+    marks:                       # allowed Face Marks levels per sex
+      female: [Low, Medium, High]
+      male: [Low, Medium, High]
+
+eyes:                            # iris tint = hue of appearance.yaml eyes.rgb (sampled colour), x brightness^darken
+  saturation: 1.0
+  darken: 0.3
+
+# mpfb hair style (appearance.yaml hair.styles, sampled per sex) -> MetaHuman hair wardrobe items, PER SEX: a style
+# only draws from its own sex's pool, so no item is shared between men and women. All 38 UE 5.8 hair items are used.
+# `default` = pool for a style that sex has no entry for. Items: <groom_root>/Hair/<item>. An entry is a name
+# (weight 1) or {item: <name>, weight: w}: unusual styles are kept but rare (mohawks for men; for women the updos,
+# which look like short hair from the front and make a face read masculine).
+# 2026-11-26 user: removed WI_Hair_M_TwistedBraids, WI_Hair_S_Cornrows, WI_Hair_L_MessyClumps, WI_Hair_L_AfroCurly.
+hair_styles:
+  male:
+    short01: [WI_Hair_S_Clean, WI_Hair_S_SideSweptFringe, WI_Hair_S_Casual, WI_Hair_M_SideSweptFringe, WI_Hair_S_SlickBack]
+    short02: [WI_Hair_S_Messy, WI_Hair_S_BrushCut, {item: WI_Hair_M_FauxMohawk, weight: 0.05},
+              {item: WI_Hair_M_Mohawk, weight: 0.05}]
+    short04: [WI_Hair_S_BuzzCut, WI_Hair_S_CurlyFade, WI_Hair_S_RecedeMessy, WI_Hair_S_360Waves, WI_Hair_S_CoilBuzzCut]
+    afro01:  [WI_Hair_S_AfroFade, WI_Hair_S_Coil]
+    default: [WI_Hair_S_Clean, WI_Hair_S_Casual, WI_Hair_S_BrushCut]
+  female:
+    long01: [WI_Hair_L_Straight, WI_Hair_L_StraightBangs, WI_Hair_M_Layered,
+             WI_Hair_M_BobStraight, WI_Hair_M_BobBangs, WI_Hair_M_BobMessy, WI_Hair_M_BobSlick,
+             WI_Hair_S_BobLayered, WI_Hair_S_Pixie]
+    ponytail01: [WI_Hair_S_LowPonytail, {item: WI_Hair_S_PulledBack, weight: 0.05}, {item: WI_Hair_S_SweptUp, weight: 0.05},
+                 {item: WI_Hair_S_Updo, weight: 0.05}, {item: WI_Hair_S_UpdoBuns, weight: 0.05}]
+    braid01: [WI_Hair_S_UpdoBraids]
+    afro01:  [WI_Hair_M_BobCurly]
+    default: [WI_Hair_L_Straight, WI_Hair_M_Layered, WI_Hair_S_LowPonytail]
+# bald / thinning variants for older men (age >= from_age, probability rising linearly to 85 years)
+balding: {sex: male, from_age: 50, max_probability: 0.5, items: [WI_Hair_S_BaldingStubble, WI_Hair_S_HairLoss]}
+
+# Facial hair: men only, drawn at random (independent random stream: faces / bodies of a seed do not change).
+# probability = base + per_decade_after_30 * (age - 30) / 10, clipped to max. One `kind` is drawn by weight; each
+# kind fills the Beards and/or Mustaches wardrobe slot from its pool. Card colour = hair colour (grey hair ->
+# grey beard). Items: <groom_root>/Beards/<item>, <groom_root>/Mustaches/<item>.
+facial_hair:
+  sex: male
+  probability: {base: 0.4, per_decade_after_30: 0.03, max: 0.6}
+  kinds:                         # weights
+    stubble: 30                  # stubble beard (+ stubble moustache)
+    beard: 25                    # full / short beard + matching moustache
+    goatee: 15
+    mustache: 15
+    beard_only: 15
+  # 2026-11-26 user (option 1): only items that have a painted head-skin version (`_baked` texture); they are drawn as
+  # skin layers (materials.skin_only_grooms). The card-only full beards / big mustaches rendered as solid black blocks
+  # or blotchy patches outside Unreal and are not used (option for later: strand export).
+  pools:
+    stubble:  {beard: [WI_Beard_S_Stubble, WI_Beard_M_Stubble], mustache: [WI_Mustache_S_Stubble, WI_Mustache_M_Stubble, WI_Mustache_L_Stubble]}
+    beard:    {beard: [WI_Beard_M_MuttonChops, WI_Beard_S_PencilThin, WI_Beard_M_Stubble],
+               mustache: [WI_Mustache_S_PencilThin, WI_Mustache_L_Wavy, WI_Mustache_M_Stubble]}
+    goatee:   {beard: [WI_Goatee_S_ChinStrap], mustache: [WI_Mustache_S_ChinStrap, WI_Mustache_S_PencilThin, null]}
+    mustache: {mustache: [WI_Mustache_S_PencilThin, WI_Mustache_L_Wavy, WI_Mustache_S_ChinStrap, WI_Mustache_M_Stubble]}
+    beard_only: {beard: [WI_Beard_S_PencilThin, WI_Beard_M_MuttonChops]}
+peachfuzz: {enabled: false, item: WI_Peachfuzz_M_Thin}   # fine facial fuzz (Peachfuzz slot), everyone when enabled
+eyebrow_lightening: 0.0          # eyebrow colour = hair colour blended this far towards a mid brown (0: same as hair)
+eyebrows:
+  female: [WI_Eyebrows_S_FlatThin, WI_Eyebrows_M_Thin, WI_Eyebrows_S_Shaded]
+  male: [WI_Eyebrows_M_Natural, WI_Eyebrows_M_Thick, WI_Eyebrows_M_Full]
+groom_root: /MetaHumanCharacter/Optional/Grooms/Bindings
+
+# Exported materials (mh_humans/compose.py MAT_DEFAULTS; only the keys given here override). Every material has a
+# UsdPreviewSurface (Blender / generic) and, with mdl: true, an OmniSurface MDL shader used by Isaac RTX.
+materials:
+  mdl: true
+  texture_max_px: 4096
+  groom_max_px: 2048
+  outfit_max_px: 2048
+  skin:                          # OmniSurface subsurface (cf. OmniSurface_Skin preset); SRMF: R specular, G roughness
+    subsurface_weight: 0.6
+    subsurface_scale: 0.003      # metres
+    scattering_color: [3.67, 1.37, 0.68]
+    coat_weight: 0.1
+  hair: {depth_shading: 0.45, strand_jitter: 0.3, opacity_threshold: 0.12, roughness: 0.65, anisotropy: 0.6}
+  eyes: {roughness: 0.15, coat_weight: 1.0}   # preview roughness; the MDL coat keeps the wet highlight
+  opacity_threshold: {hair: 0.12, eyebrows: 0.4, beard: 0.25, mustache: 0.25}   # card cut-out per groom
+  skin_only_grooms: [eyebrows, beard, mustache]   # drawn only as the painted skin layer (cards render as solid patches)
+  baked_gain: {eyebrows: 3.0, beard: 2.0, mustache: 2.0}    # coverage multiplier of the painted layer
+  baked: {hair: 0.9, eyebrows: 1.0, beard: 1.0, mustache: 1.0, peachfuzz: 0.0}   # _baked layer opacity on head skin
+
+# Garment colours (2026-11-26 user): each human gets one of 5 professional colour SETS (top + bottom), applied at
+# compose time (no Unreal change). The garment's own texture keeps its folds / seams / two-tone panels (luminance
+# relative to the garment's median, ^detail); the colour comes from the set (sRGB hex; set drawn per human, own random
+# stream). Parts are matched by substring of the garment part name (material slot -> part, e.g. casual_shirt,
+# jacket, pants); unmatched parts (shoes, slippers) keep their texture.
+garment_colors:
+  enabled: true
+  detail: 0.8
+  parts:
+    top: [shirt, jacket, top, hoodie, sweater]
+    bottom: [pant, trouser, jeans, skirt, short]
+  sets:                          # name: {top, bottom}; equal chance
+    white_navy:          {top: "#e8e6e1", bottom: "#27365a"}
+    lightblue_charcoal:  {top: "#9db8d6", bottom: "#36383c"}
+    navy_khaki:          {top: "#2b3c63", bottom: "#a89676"}
+    grey_black:          {top: "#8a8d91", bottom: "#1b1b1d"}
+    charcoal_lightgrey:  {top: "#3a3c40", bottom: "#9a9da1"}

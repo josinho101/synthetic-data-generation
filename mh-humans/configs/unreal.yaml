@@ -1,0 +1,12 @@
+# -----------------------------------------------------------------------------
+# Unreal Engine side (ue/make_character.py, one windowless UnrealEditor-Cmd process per human).
+# The editor must be CLOSED while the pipeline runs (it opens the same project).
+# -----------------------------------------------------------------------------
+engine: /home/gehc-1/UnrealEngine/UE_5.8
+project: /home/gehc-1/Joseph/MHProject/SampleProject/SampleProject.uproject
+package: /Game/MHChars                 # project folder for the generated characters (+ /Build, /Geometry)
+timeout_s: 1800                        # one character (rig + textures + build + exports took ~7.5 min)
+retries: 1                             # re-run a failed character once (cloud hiccups)
+extra_args: [-unattended, -nosplash, -nopause, -RenderOffscreen, -stdout, -EnablePlugins=USDImporter]
+keep_raw: true                         # keep <run>/raw/<id>/ (Unreal exports) after composing
+texture_resolution: 4096               # skin texture sources from the MetaHuman cloud: 2048 / 4096 / 8192 (animated wrinkle maps always 2048)

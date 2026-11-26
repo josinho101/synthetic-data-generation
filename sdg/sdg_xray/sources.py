@@ -29,7 +29,7 @@ def is_run_dir(path: Path, kind: str) -> bool:
 def resolve_run(root, kind: str, default_root: Path) -> Path:
     """`root` may be a run dir or a folder of run-* dirs (None -> default_root). Returns the run dir to use:
     the root itself, or its newest run-* (by name = timestamp) that has at least one ok/warn item."""
-    root = Path(root) if root else Path(default_root)
+    root = (Path(root) if root else Path(default_root)).resolve()   # absolute: Isaac Sim runs from another cwd
     if not root.exists():
         raise ConfigError(f"{kind} root not found: {root}")
     if is_run_dir(root, kind):

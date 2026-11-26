@@ -1,0 +1,13 @@
+# -----------------------------------------------------------------------------
+# MetaHuman outfits per sex (and optionally per mpfb clothing variant, configs/clothing.yaml). Shoes are part of the
+# outfits. Outfits in /Game/Outfits come from Fab (.mhpkg dropped into the project's Content/Outfits and unpacked
+# once in the editor). Trial use only: these Fab listings say "Allows usage with AI: No" (user decision 2026-11-24).
+# -----------------------------------------------------------------------------
+outfits:
+  female:
+    - {item: /Game/Outfits/WI_Casual_F_Outfit.WI_Casual_F_Outfit, weight: 1}       # shirt, trousers, slippers
+  male:
+    - {item: /Game/Outfits/WI_OA_techwearOutfit.WI_OA_techwearOutfit, weight: 1}   # jacket, pants, shoes (user choice)
+# clothing variant -> outfit list per sex (overrides `outfits` for that variant), e.g.
+# by_variant: {top_and_jeans: {female: [...], male: [...]}}
+by_variant: {}

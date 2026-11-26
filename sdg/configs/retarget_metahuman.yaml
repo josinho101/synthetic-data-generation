@@ -1,0 +1,79 @@
+# -----------------------------------------------------------------------------
+# MetaHuman body rig (../mh-humans/mh_humans/compose.py, <id>.json -> skeleton.rig: metahuman; UE5 joint
+# names: pelvis, spine_01..05, clavicle_l, upperarm_l, ...) -> Isaac behavior "Human" rig retarget tags
+# (omni.anim.retarget). Picked per human by isaac.retarget_maps.
+# The rig's top joint "root" sits at the floor; run_exam.py inserts the identity joint SkelOrigin above it.
+# MetaHuman has five spine joints for the three Isaac spine tags: spine_01, spine_03 and spine_05 (the clavicles'
+# parent) are tagged; spine_02 / spine_04, the twist, corrective, ik_* and toe joints keep their rest pose relative
+# to their parent. The face rig is folded into head (no eye joints, so no LeftEye / RightEye tags).
+# -----------------------------------------------------------------------------
+root_joint_name: SkelOrigin
+
+# MetaHumans face -Y with Z up (Unreal USD export, converted to metres). Set explicitly; never auto-detected.
+up_axis: Z
+forward_axis: MINUS Y
+
+tags:
+  Hips: pelvis
+  Spine1: spine_01
+  Spine2: spine_03
+  Chest: spine_05
+  Neck1: neck_01
+  Neck2: neck_02
+  Head: head
+
+  LeftShoulder: clavicle_l
+  LeftArm: upperarm_l
+  LeftForeArm: lowerarm_l
+  LeftHand: hand_l
+  LeftLeg: thigh_l
+  LeftShin: calf_l
+  LeftFoot: foot_l
+  LeftToeBase: ball_l
+  LeftHandThumb1: thumb_01_l
+  LeftHandThumb2: thumb_02_l
+  LeftHandThumb3: thumb_03_l
+  LeftHandIndex1: index_metacarpal_l
+  LeftHandIndex2: index_01_l
+  LeftHandIndex3: index_02_l
+  LeftHandIndex4: index_03_l
+  LeftHandMiddle1: middle_metacarpal_l
+  LeftHandMiddle2: middle_01_l
+  LeftHandMiddle3: middle_02_l
+  LeftHandMiddle4: middle_03_l
+  LeftHandRing1: ring_metacarpal_l
+  LeftHandRing2: ring_01_l
+  LeftHandRing3: ring_02_l
+  LeftHandRing4: ring_03_l
+  LeftHandPinky1: pinky_metacarpal_l
+  LeftHandPinky2: pinky_01_l
+  LeftHandPinky3: pinky_02_l
+  LeftHandPinky4: pinky_03_l
+
+  RightShoulder: clavicle_r
+  RightArm: upperarm_r
+  RightForeArm: lowerarm_r
+  RightHand: hand_r
+  RightLeg: thigh_r
+  RightShin: calf_r
+  RightFoot: foot_r
+  RightToeBase: ball_r
+  RightHandThumb1: thumb_01_r
+  RightHandThumb2: thumb_02_r
+  RightHandThumb3: thumb_03_r
+  RightHandIndex1: index_metacarpal_r
+  RightHandIndex2: index_01_r
+  RightHandIndex3: index_02_r
+  RightHandIndex4: index_03_r
+  RightHandMiddle1: middle_metacarpal_r
+  RightHandMiddle2: middle_01_r
+  RightHandMiddle3: middle_02_r
+  RightHandMiddle4: middle_03_r
+  RightHandRing1: ring_metacarpal_r
+  RightHandRing2: ring_01_r
+  RightHandRing3: ring_02_r
+  RightHandRing4: ring_03_r
+  RightHandPinky1: pinky_metacarpal_r
+  RightHandPinky2: pinky_01_r
+  RightHandPinky3: pinky_02_r
+  RightHandPinky4: pinky_03_r

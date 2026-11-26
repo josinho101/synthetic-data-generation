@@ -22,9 +22,8 @@ female_macros:
 
 age_bands:                      # percent; age in years drawn uniformly inside the band
   "18-30": 25
-  "31-50": 35
-  "51-70": 30
-  "71-85": 10
+  "31-50": 40
+  "51-60": 35                    # upper age limit 60 (user, 2026-11-25; same as mh-humans)
 
 # Age (years) -> MPFB age macro, piecewise linear [[years, macro], ...]
 age_years_to_mpfb: [[1, 0.0], [11, 0.1875], [25, 0.5], [90, 1.0]]

@@ -24,6 +24,7 @@ run_timeout_s: 3600                            # whole run
 retarget_maps:
   zanatomy_anatomical: retarget_zanatomy       # mpfb-humans skeleton layer "zanatomy" (anatomical joint names)
   humgen3d: retarget_humgen3d                   # ../hg-humans/make_hg_human.py (HumGen3D Rigify metarig)
+  metahuman: retarget_metahuman                 # ../mh-humans without the anatomy layer (MetaHuman body rig, UE5 joint names)
   default: retarget_mpfb                       # MPFB default rig (layers "procedural" / "none", older humans)
 motion_library: https://omniverse-content-staging.s3.us-west-2.amazonaws.com/Assets/Behavior/110.0/Samples/Assets/MotionLibrary/Human/HumanMotionLibrary.usd
 motion_library_rig: Human
