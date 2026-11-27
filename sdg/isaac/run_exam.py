@@ -190,6 +190,12 @@ def build_stage(visit: dict):
     info = compose_scene.compose_into(stage, room["usd"], None, human["chest_height_m"])
     wait_loaded(lambda: stage.GetPrimAtPath("/World/Room/Markers/PatientStand").IsValid(), "room", 120)
     say(f"  stage: detector and tube at {info.get('detector_height_m')} m (patient T7)")
+    if human.get("baked"):             # Unreal-baked clip library: no motion library, agent or retarget
+        holder = add_baked_patient(stage, human, visit["steps"][0])
+        add_navmesh(stage)
+        add_fov_light(stage)
+        add_outside_light(stage, visit["steps"][0])
+        return stage, holder
 
     omni.kit.commands.execute("CreatePayloadCommand", usd_context=ctx, path_to=Sdf.Path(MOTION_LIB_PATH),
                               asset_path=ISAAC["motion_library"], prim_path=None, instanceable=False, select_prim=False)
@@ -216,12 +222,16 @@ def build_pose_clips(stage) -> None:
     wait_loaded(lambda: idle_prim.IsValid() and idle_prim.IsA(UsdSkel.Animation), "motion library Idle clip", 120)
     joints, frames = pose_clips.read_idle(UsdSkel.Animation(idle_prim))
     timing = JOB["timing"]
+    # the clip's hold (ActionLoop) section covers the whole time in the pose (settle + FOV light + hold after): with a
+    # shorter loop than the custom action's duration the action did not finish its blend-out in time
+    hold_clip_s = max(2.0, float(timing.get("settle_s", 0)) + float(timing.get("fov_on_s", 1.0))
+                      + float(timing.get("hold_after_s", 0)) + 0.5)
     for name, pose in JOB["arm_poses"].items():
         action = "Xray" + "".join(part.capitalize() for part in name.split("_"))
         path = CLIP_DIR / f"{action}.usda"
         try:
             info = pose_clips.write_pose_clip(str(path), action, joints, frames, pose, fps=FPS,
-                                              blend_in_s=float(timing.get("arms_up_s", 2.0)), hold_s=2.0,
+                                              blend_in_s=float(timing.get("arms_up_s", 2.0)), hold_s=hold_clip_s,
                                               blend_out_s=float(timing.get("arms_down_s", 1.2)))
         except pose_clips.ClipError as exc:
             raise ExamError(f"arm pose {name}: {exc}")
@@ -760,6 +770,294 @@ class Patient:
         self.action_task = None
 
 
+# ----------------------------------------------------------------------------------------------------------------- baked
+def add_baked_patient(stage, human: dict, spawn: dict) -> Sdf.Path:
+    """An Unreal-baked human (mh-humans clip library, sdg_xray/baked_motion.py): its own <id>.usd as a payload under a
+    holder whose translate / rotateZ the exam drives, with the skinning switched off on this stage (Skeleton
+    inactive, SkelRoot typed Xform, rest normals blocked) and the body faces under the clothes removed exactly as in
+    the bake (motion file hide_keep). BakedPatient writes the points (and the hair transform) every frame."""
+    baked = human["baked"]
+    holder = stage.DefinePrim(f"/World/Patients/{human['id']}", "Xform")
+    holder.GetPayloads().AddPayload(human["usd"])
+    xf = UsdGeom.Xformable(holder)
+    xf.AddTranslateOp().Set(Gf.Vec3d(*spawn["position"]) if spawn.get("op") == "spawn" else Gf.Vec3d(0, 0, 0))
+    yaw = math.degrees(math.atan2(spawn["facing"][1], spawn["facing"][0])) if spawn.get("op") == "spawn" else 0.0
+    xf.AddRotateZOp().Set(yaw + 90.0)                              # human front (-Y) onto `facing`
+    wait_loaded(lambda: any(p.IsA(UsdGeom.Mesh) for p in Usd.PrimRange(holder)), f"human {human['id']}", 120)
+    for prim in list(Usd.PrimRange(holder)):
+        if prim.IsA(UsdSkel.Skeleton):
+            prim.SetActive(False)
+    for prim in list(Usd.PrimRange(holder)):
+        if prim.IsA(UsdSkel.Root):
+            prim.SetTypeName("Xform")                              # no UsdSkel skinning on top of the written points
+        # unbind completely (a binding to the inactive skeleton crashes the RTX skinning: "Skel data ... is empty")
+        if prim.HasAPI(UsdSkel.BindingAPI):
+            prim.RemoveAPI(UsdSkel.BindingAPI)
+        for rel in prim.GetRelationships():
+            if rel.GetName().startswith("skel:"):
+                rel.SetTargets([])
+        for attr in prim.GetAttributes():
+            if attr.GetName().startswith(("primvars:skel:", "skel:")):
+                attr.Block()
+        if prim.IsA(UsdGeom.Mesh):
+            m = UsdGeom.Mesh(prim)
+            if m.GetNormalsAttr().HasAuthoredValue():
+                m.GetNormalsAttr().Block()                       # rest normals would shade the moving surface wrongly
+            pv = UsdGeom.PrimvarsAPI(prim)
+            if pv.HasPrimvar("normals"):
+                pv.GetPrimvar("normals").GetAttr().Block()
+        if prim.GetName().startswith(("bone_", "teeth_")) and prim.IsA(UsdGeom.Imageable):
+            UsdGeom.Imageable(prim).MakeInvisible()
+    data = np.load(baked["motion"])
+    body = stage.GetPrimAtPath(f"{holder.GetPath()}{str(data['hide_mesh'])}")
+    if not body:
+        raise ExamError(f"baked human {human['id']}: body mesh {data['hide_mesh']} not found")
+    removed = clothing.remove_faces(body, np.asarray(data["hide_keep"], bool))
+    omni.kit.commands.execute("ApplyNavMeshAPICommand", prim_path=holder.GetPath(), api=NAV_MESH_EXCLUDE_API)
+    APP.update()
+    say(f"  stage: patient {human['id']} ({human.get('height_cm')} cm) is Unreal-baked "
+        f"({', '.join(baked['clips'])}); {removed} body faces under clothing removed")
+    return holder.GetPath()
+
+
+class BakedPatient:
+    """The exam steps of Patient, played from an Unreal-baked clip library: the body is moved as a whole (holder
+    translate + yaw along the NavMesh path, turns in place), the clip and time in it are chosen per frame and the
+    meshes are written before each rendered frame; switches between clips crossfade."""
+
+    def __init__(self, stage, holder: Sdf.Path, human: dict):
+        from sdg_xray.baked_motion import ClipLibrary
+        self.stage, self.human = stage, human
+        baked = human["baked"]
+        self.lib = ClipLibrary(dict(np.load(baked["motion"])))
+        self.holder = stage.GetPrimAtPath(holder)
+        ops = UsdGeom.Xformable(self.holder).GetOrderedXformOps()
+        self.op_t, self.op_r = ops[0], ops[1]
+        self.meshes = []                                           # (points attr, rest array, visible index, slice)
+        for path in self.lib.mesh_paths:
+            prim = stage.GetPrimAtPath(f"{holder}{path}")
+            if not prim:
+                raise ExamError(f"baked human {human['id']}: mesh {path} not found")
+            attr = UsdGeom.Mesh(prim).GetPointsAttr()
+            self.meshes.append((attr, np.asarray(attr.Get(), np.float32).copy(), self.lib.vis[path],
+                                self.lib.vis_slices[path]))
+        self.rigid = []
+        for path in self.lib.rigid_paths:
+            prim = stage.GetPrimAtPath(f"{holder}{path}")
+            if not prim:
+                raise ExamError(f"baked human {human['id']}: rigid part {path} not found")
+            xf = UsdGeom.Xformable(prim)
+            xf.ClearXformOpOrder()
+            self.rigid.append(xf.AddTransformOp())
+        self.pos = Gf.Vec3d(*self.op_t.Get())
+        self.yaw = float(self.op_r.Get()) - 90.0                   # facing yaw (deg)
+        self.clip, self.t = "idle", 0.0
+        self.prev, self.since = None, 1e9                          # (clip, t) faded out, time since the switch
+        self.fade_s = float(ISAAC.get("baked_crossfade_s", 0.3))
+        self.walk_speed = float(SEQ.get("walk_speed_mps") or baked.get("walk_speed_mps") or 1.0)
+        self.clip_walk_speed = float(baked.get("walk_speed_mps") or 1.4)
+        self.joints_now = {}
+        self.apply()
+        say(f"  baked patient ready: {len(self.meshes)} meshes, {len(self.rigid)} rigid parts, "
+            f"{self.lib.basis.shape[0]} motion components, walk {self.walk_speed:.2f} m/s "
+            f"(clip {self.clip_walk_speed:.2f} m/s)")
+
+    # ------------------------------------------------------------- state
+    def play(self, clip: str, t: float = 0.0):
+        if clip != self.clip:
+            self.prev, self.since = (self.clip, self.t), 0.0
+            self.clip = clip
+        self.t = t
+
+    def apply(self):
+        """Write the meshes, the rigid parts and the holder transform for the current state; update joint tracks."""
+        from sdg_xray.baked_motion import crossfade_weight
+        code = self.lib.frame_code(self.clip, self.t)
+        w = crossfade_weight(self.since, self.fade_s) if self.prev else 1.0
+        code0 = self.lib.frame_code(*self.prev) if self.prev and w < 1.0 else None
+        coef = self.lib.coefficients(code)
+        rigid = self.lib.rigid(code) if self.rigid else None
+        if code0 is not None:                                     # crossfade = blend of the decoded quantities
+            coef = w * coef + (1 - w) * self.lib.coefficients(code0)
+            if rigid is not None:
+                rigid = w * rigid + (1 - w) * self.lib.rigid(code0)
+        flat = self.lib.points(coef)
+        with Sdf.ChangeBlock():
+            for attr, rest, vis, sl in self.meshes:
+                pts = rest.copy()
+                pts[vis] = flat[sl].reshape(-1, 3)
+                attr.Set(Vt.Vec3fArray.FromNumpy(pts))
+            for k, op in enumerate(self.rigid):
+                op.Set(Gf.Matrix4d(*[float(v) for v in rigid[k].ravel()]))
+            self.op_t.Set(self.pos)
+            self.op_r.Set(self.yaw + 90.0)
+        tracks = {}
+        for which in ("za", "mh"):
+            m = self.lib.joints(which, code)
+            if code0 is not None:
+                m = w * m + (1 - w) * self.lib.joints(which, code0)
+            tracks[which] = m
+        self.joints_now = tracks
+
+    def frame(self, dt: float):
+        """Advance the crossfade clock, write the state, render one frame."""
+        self.since += dt
+        if self.prev and self.since >= self.fade_s:
+            self.prev = None
+        self.apply()
+        tick()
+
+    def root_matrix(self) -> np.ndarray:
+        c, s = math.cos(math.radians(self.yaw + 90.0)), math.sin(math.radians(self.yaw + 90.0))
+        m = np.eye(4)
+        m[:2, :2] = [[c, -s], [s, c]]
+        m[:3, 3] = [self.pos[0], self.pos[1], self.pos[2]]
+        return m
+
+    # ------------------------------------------------------------- the interface of Patient
+    def position(self) -> Gf.Vec3d:
+        return Gf.Vec3d(self.pos)
+
+    def facing(self) -> Gf.Vec3d:
+        return Gf.Vec3d(math.cos(math.radians(self.yaw)), math.sin(math.radians(self.yaw)), 0.0)
+
+    def _where(self) -> str:
+        return f"({self.pos[0]:.2f}, {self.pos[1]:.2f})"
+
+    def spawn(self, step):
+        self.pos = Gf.Vec3d(*step["position"])
+        self.yaw = math.degrees(math.atan2(step["facing"][1], step["facing"][0]))
+        self.play("idle", 0.0)
+        for _ in range(int(0.5 * FPS)):
+            self.t += 1.0 / FPS
+            self.frame(1.0 / FPS)
+
+    def idle(self, step):
+        """Idle (looping) or, with keep_arms, stay in the current arm pose; an idle facing is turned to on the way."""
+        from sdg_xray.baked_motion import approach_yaw, yaw_of
+        dt = 1.0 / FPS
+        holding = step.get("keep_arms") and self.clip not in ("idle", "walk_loop")
+        if not holding and self.clip != "idle":
+            self.play("idle", 0.0)
+        target = yaw_of(step["facing"]) if step.get("facing") else None
+        for _ in range(max(1, int(round(step["duration"] * FPS)))):
+            if holding:                                           # keep within the pose's hold phase
+                h0, h1 = self.lib.phase(self.clip, "hold")
+                self.t = min(self.t + dt, h1 - 1e-3)
+            else:
+                self.t += dt
+            if target is not None:
+                self.yaw = approach_yaw(self.yaw, target, 90.0 * dt)
+            self.frame(dt)
+
+    def walk(self, step):
+        """NavMesh shortest path through the waypoints; the walk clip at the exam's walk speed (playback scaled),
+        heading towards a point 0.35 m ahead, limited to 180 deg/s."""
+        from sdg_xray.baked_motion import PathFollower
+        mesh = navmesh.get_navmesh()
+        pts = [Gf.Vec3d(self.pos)]
+        for k, point in enumerate(step["waypoints"]):
+            pa, _ = mesh.query_closest_point(target=f3(pts[-1]))
+            pb, _ = mesh.query_closest_point(target=f3(point))
+            path = mesh.query_shortest_path(start_pos=pa, end_pos=pb) if pa is not None and pb is not None else None
+            seq = path.get_points() if path is not None and hasattr(path, "get_points") else path
+            if not seq:
+                raise ExamError(f"walk to {step['target']}: no NavMesh path to point {k + 1} at {self._where()}")
+            pts += [v3(q) if not isinstance(q, Gf.Vec3d) else q for q in seq]
+        follower = PathFollower([(p[0], p[1]) for p in pts], self.walk_speed, start_yaw=self.yaw)
+        rate = self.walk_speed / self.clip_walk_speed
+        self.play("walk_loop", 0.0)
+        dt = 1.0 / FPS
+        limit = int((follower.length / max(self.walk_speed, 0.1) + 10.0) * FPS)
+        for _ in range(limit):
+            x, y, self.yaw = follower.step(dt)
+            self.pos = Gf.Vec3d(x, y, self.pos[2])
+            self.t += dt * rate
+            self.frame(dt)
+            if follower.done:
+                break
+        self.play("idle", 0.0)
+        target = step["waypoints"][-1]
+        dist = math.hypot(self.pos[0] - target[0], self.pos[1] - target[1])
+        if dist > float(SEQ.get("arrive_tolerance_m", 0.25)):
+            raise ExamError(f"walk to {step['target']}: ended {dist:.2f} m from the target at {self._where()}")
+
+    def turn(self, step):
+        """Turn in place to the facing over the step's duration (smoothstep), on the idle clip, then settle."""
+        from sdg_xray.baked_motion import yaw_of
+        dt = 1.0 / FPS
+        if self.clip != "idle":
+            self.play("idle", 0.0)
+        start, target = self.yaw, yaw_of(step["facing"])
+        delta = (target - start + 180.0) % 360.0 - 180.0
+        n = max(1, int(round(step["duration"] * FPS)))
+        for k in range(1, n + 1):
+            x = k / n
+            self.yaw = start + delta * x * x * (3 - 2 * x)
+            self.t += dt
+            self.frame(dt)
+        for _ in range(int(float(step.get("settle", 0.0)) * FPS)):
+            self.t += dt
+            self.frame(dt)
+
+    def arms(self, step):
+        """Pose clip phases: "arms up" plays the up phase over the step's duration and stays at the start of the hold
+        (idle steps with keep_arms run through the hold); "down" plays the down phase, then idle."""
+        dt = 1.0 / FPS
+        n = max(1, int(round(step["duration"] * FPS)))
+        if step["pose"] == "down":
+            clip = self.clip
+            if clip in ("idle", "walk_loop"):
+                for _ in range(n):
+                    self.t += dt
+                    self.frame(dt)
+                return
+            d0, d1 = self.lib.phase(clip, "down")
+            for k in range(1, n + 1):
+                self.t = d0 + (d1 - d0) * k / n
+                self.frame(dt)
+            self.play("idle", 0.0)
+            return
+        if step["pose"] not in self.lib.clips:
+            raise ExamError(f"no baked clip for arm pose {step['pose']!r} (clips: {list(self.lib.clips)})")
+        self.play(step["pose"], 0.0)
+        u0, u1 = self.lib.phase(step["pose"], "up")
+        for k in range(1, n + 1):
+            self.t = u0 + (u1 - u0) * k / n
+            self.frame(dt)
+
+    def check_pose(self, pose, when=""):
+        return {}                                                 # solved and checked when baking (mh-humans)
+
+    def release_arms(self):
+        pass
+
+
+class BakedPoseReader:
+    """PoseReader for a baked patient: joint world matrices from the clip library's joint tracks (Z-Anatomy and
+    MetaHuman joints, crossfaded like the meshes) times the holder transform."""
+
+    def __init__(self, patient: "BakedPatient", joints_needed):
+        self.p = patient
+        self.index = {}
+        for which in ("za", "mh"):
+            for i, n in enumerate(patient.lib.joint_names(which)):
+                self.index.setdefault(n, (which, i))
+        missing = [j for j in joints_needed if j not in self.index]
+        if missing:
+            raise ExamError(f"annotations: joints {', '.join(missing)} not in the baked joint tracks")
+        self.needed = list(joints_needed)
+
+    def read(self) -> dict:
+        root = self.p.root_matrix()
+        out = {}
+        for j in self.needed:
+            which, i = self.index[j]
+            m = root @ self.p.joints_now[which][i]                  # column-vector world
+            out[j] = Gf.Matrix4d(*[float(v) for v in m.T.ravel()])  # Gf row-vector
+        return out
+
+
 # ----------------------------------------------------------------------------------------------------------------- visits
 def update_sd_info(visit: dict, status: str, error: str = None) -> None:
     path = Path(visit["sd_dir"]) / "sd_info.json"
@@ -878,10 +1176,12 @@ class DataCapture:
     .../Depth_Preview/<frame>.png (8-bit, for viewing),
     plus <capture dir>/frames.csv (frame, simulated time, step, op, projection, FOV light on),
     <capture dir>/annotations/<frame>.json (vertebra, hip, shoulder, eye and ear heights, cm; COCO keypoints) and, with
-    annotations.overlay, the same points drawn into the RGB images. With annotations.coco: <CAMERA>/coco_keypoints.json
+    annotations.overlay, the same points drawn into a copy of each RGB frame: <CAMERA>/Annotated/<frame>.png (output:
+    separate, RGB stays clean) or into the RGB frame itself (output: rgb). With annotations.coco: <CAMERA>/coco_keypoints.json
     (COCO person_keypoints) and <CAMERA>/COCO/<frame>.png (the clean frame with the keypoint skeleton)."""
 
-    def __init__(self, stage, visit: dict, cfg: dict, t0: float, skelroot: Sdf.Path = None, agent=None):
+    def __init__(self, stage, visit: dict, cfg: dict, t0: float, skelroot: Sdf.Path = None, agent=None,
+                 reader_factory=None):
         import csv
         from concurrent.futures import ThreadPoolExecutor
 
@@ -899,6 +1199,7 @@ class DataCapture:
         self.style = ann.get("overlay") or {}
         self.json_on = bool(self.points) and bool(ann.get("enabled", True))
         self.overlay_on = bool(self.points) and bool(self.style.get("enabled", True)) and rgb_on
+        self.overlay_separate = self.style.get("output", "separate") == "separate"
         coco_cfg = ann.get("coco") or {}
         self.coco_points = visit["human"].get("coco_points") or []
         self.coco_on = bool(self.coco_points) and rgb_on
@@ -906,7 +1207,8 @@ class DataCapture:
         self.coco_category = coco_cfg.get("category", "person")
         self.coco_tol = coco_cfg.get("depth_tolerance_m") or {}
         self.coco_files, self.bbox_annots, self.depth_views = {}, {}, {}
-        self.pose = PoseReader(skelroot, annotations.joints_needed(self.points + self.coco_points), agent) \
+        needed = annotations.joints_needed(self.points + self.coco_points)
+        self.pose = (reader_factory(needed) if reader_factory else PoseReader(skelroot, needed, agent)) \
             if (self.json_on or self.overlay_on or self.coco_on) else None
         if self.coco_on and coco_cfg.get("bbox", "replicator") == "replicator":
             from pxr import UsdSemantics          # tight person box: the patient carries the class label
@@ -957,6 +1259,8 @@ class DataCapture:
                             say(f"  warning: capture: no bounding_box_2d_tight for {cam['name']} ({exc}); COCO boxes "
                                 "from the keypoints")
                 (self.out / cam["name"] / kind).mkdir(parents=True, exist_ok=True)
+                if kind == "RGB" and self.overlay_on and self.overlay_separate:
+                    (self.out / cam["name"] / "Annotated").mkdir(parents=True, exist_ok=True)
                 if kind == "Depth" and self.depth_preview:
                     (self.out / cam["name"] / "Depth_Preview").mkdir(parents=True, exist_ok=True)
                 self.streams.append((cam["name"], kind, annot))
@@ -974,8 +1278,9 @@ class DataCapture:
         if self.json_on:
             (self.out / "annotations").mkdir(parents=True, exist_ok=True)
         say(f"  capture: {len(self.streams)} streams ({', '.join(f'{n}/{k}' for n, k, _ in self.streams)}) -> {self.out}")
-        say(f"  capture: annotations/<frame>.json {'on' if self.json_on else 'off'}; annotations drawn into RGB: "
-            f"{'on' if self.overlay_on else 'off'}" + ("" if self.points else " (no annotation points for this human)"))
+        say(f"  capture: annotations/<frame>.json {'on' if self.json_on else 'off'}; annotation overlay: "
+            + (("<CAMERA>/Annotated/ (RGB clean)" if self.overlay_separate else "drawn into RGB") if self.overlay_on
+               else "off") + ("" if self.points else " (no annotation points for this human)"))
         if self.coco_on:
             say(f"  capture: COCO keypoints on ({len(self.coco_points)}), boxes "
                 f"{'replicator' if self.bbox_annots else 'from keypoints'}, COCO images "
@@ -990,12 +1295,15 @@ class DataCapture:
             img = Image.fromarray(np.asarray(data)[:, :, :3])
             if coco_kps:                          # (keypoints, bbox): drawn into a clean copy, never the overlay
                 coco.draw(img.copy(), *coco_kps).save(path.parent.parent / "COCO" / f"{path.name}.png")
+            ext = ".jpg" if self.cfg.get("rgb_format", "png") == "jpg" else ".png"
+            save = (lambda im, p: im.save(p, quality=int(self.cfg.get("jpg_quality", 95)))) if ext == ".jpg" \
+                else (lambda im, p: im.save(p))
             if overlay:                           # (pixels, heights, frame number)
-                annotations.draw_overlay(img, self.points, overlay[0], overlay[1], self.style, overlay[2])
-            if self.cfg.get("rgb_format", "png") == "jpg":
-                img.save(path.with_suffix(".jpg"), quality=int(self.cfg.get("jpg_quality", 95)))
-            else:
-                img.save(path.with_suffix(".png"))
+                target = img.copy() if self.overlay_separate else img
+                annotations.draw_overlay(target, self.points, overlay[0], overlay[1], self.style, overlay[2])
+                if self.overlay_separate:         # annotated copy next to the clean RGB frame
+                    save(target, (path.parent.parent / "Annotated" / path.name).with_suffix(ext))
+            save(img, path.with_suffix(ext))
         else:
             depth = np.asarray(data, dtype=np.float32)
             depth = np.where(np.isfinite(depth), depth, 0.0)
@@ -1237,7 +1545,7 @@ def run_visit(visit: dict, number: int, total: int) -> None:
     set_viewport_camera(stage)
     timeline.play()
     tick(2)
-    patient = Patient(stage, skelroot, human)
+    patient = BakedPatient(stage, skelroot, human) if human.get("baked") else Patient(stage, skelroot, human)
     capture = DebugCapture(stage, patient, ISAAC["debug_capture_dir"], f"{visit['sd']}_{visit['exam']}_{room['id']}") \
         if ISAAC.get("debug_capture_dir") else None
     FRAME_HOOKS.clear()
@@ -1247,7 +1555,9 @@ def run_visit(visit: dict, number: int, total: int) -> None:
     t0 = sim_time()
     data_cap = None
     if (JOB.get("capture") or {}).get("enabled") and visit.get("capture"):
-        data_cap = DataCapture(stage, visit, JOB["capture"], t0, skelroot, patient.agent)
+        data_cap = DataCapture(stage, visit, JOB["capture"], t0, skelroot, getattr(patient, "agent", None),
+                               reader_factory=(lambda needed: BakedPoseReader(patient, needed))
+                               if human.get("baked") else None)
         FRAME_HOOKS.append(data_cap.on_frame)
     cap_start = (JOB.get("capture") or {}).get("start", "spawn")
     try:

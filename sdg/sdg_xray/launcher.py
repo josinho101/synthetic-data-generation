@@ -39,7 +39,7 @@ def run_isaac(job_file: Path, isaac_cfg: dict, verbose: bool = False) -> int:
              "headless" if isaac_cfg.get("headless") else "GUI", " ".join(cmd))
     timeout = float(isaac_cfg.get("run_timeout_s", 3600))
     start = time.time()
-    proc = subprocess.Popen(cmd, cwd=str(exe.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    proc = subprocess.Popen(cmd, cwd=str(exe.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             bufsize=1, start_new_session=True, env=dict(os.environ, PYTHONUNBUFFERED="1"))
     in_traceback, errors = False, 0
     try:

@@ -656,3 +656,10 @@ def test_coco_projection_visibility_and_files():
     assert out["categories"][0]["keypoints"][-1] == "neck"
     img = coco.draw(Image.new("RGB", (200, 100)), kps, box)
     assert img.getpixel((100, 50)) != (0, 0, 0)
+
+
+def test_overlay_output_option():
+    from sdg_xray import annotations as an
+    for out in ("separate", "rgb"):
+        assert not [e for e in an.validate_annotations({"overlay": {"output": out}}) if "output" in e]
+    assert any("output" in e for e in an.validate_annotations({"overlay": {"output": "both"}}))

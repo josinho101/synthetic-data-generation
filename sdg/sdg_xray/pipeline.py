@@ -48,17 +48,42 @@ def build_jobs(cfg: dict) -> dict:
         rig = rig_id(meta)
         retarget = retarget_for(cfg, rig)
         log.info("Human %s: rig %s -> %s.yaml", human["id"], rig, retarget["config"])
+        baked = _baked(human, meta, cfg)
+        if baked:
+            log.info("Human %s: Unreal-baked clip library (%s)", human["id"], ", ".join(baked["clips"]))
         points = _annotation_points(human, meta, ann) if annotate else []
-        coco_points = _coco_points(human, meta, ann) if annotate and points and coco.enabled(ann) else []
+        coco_points = _coco_points(human, meta, ann) if annotate and coco.enabled(ann) else []
         subjects.append(dict(human, chest_height_m=round(height, 4), height_cm=(meta.get("body") or {}).get("height_cm"),
                              clothing=garments, rig=rig, retarget=retarget, annotation_points=points,
-                             coco_points=coco_points))
+                             coco_points=coco_points, baked=baked))
     return {"humans_run": str(humans_run), "rooms_run": str(rooms_run), "humans": subjects, "rooms": rooms, "plans": plans}
+
+
+def _baked(human: dict, meta: dict, cfg: dict):
+    """Unreal-baked clip library of a human (mh-humans <id>.json -> bake, <id>_motion.npz) when isaac.human_mode
+    allows it: {motion (absolute path), clips, fps, walk_speed_mps} or None (skinned, behavior agent)."""
+    mode = (cfg["isaac"].get("human_mode") or "auto").lower()
+    if mode not in ("auto", "skinned", "baked"):
+        raise ConfigError(f"isaac.human_mode must be auto, skinned or baked (got {mode!r})")
+    bake = meta.get("bake") or {}
+    motion = Path(human["json"]).parent / bake["motion"] if bake.get("motion") else None
+    available = motion is not None and motion.exists()
+    if mode == "baked" and not available:
+        raise ConfigError(f"human {human['id']}: isaac.human_mode is baked but it has no Unreal bake "
+                          f"(<id>_motion.npz; build with mh-humans bake.enabled)")
+    if mode == "skinned" or not available:
+        return None
+    return {"motion": str(motion), "clips": list(bake.get("clips") or {}), "fps": bake.get("fps"),
+            "walk_speed_mps": bake.get("walk_speed_mps")}
 
 
 def _coco_points(human: dict, meta: dict, ann: dict) -> list:
     """COCO-17 + neck keypoints of one human (coco.py)."""
-    points = coco.build_points(human["usd"], meta, ann)
+    try:
+        points = coco.build_points(human["usd"], meta, ann)
+    except ConfigError as exc:          # e.g. an MPFB rig without fitted bony points, or a human built before its
+        log.warning("Human %s: no COCO keypoints (rig %s): %s", human["id"], rig_id(meta), exc)   # landmarks existed
+        return []
     log.info("Human %s: COCO keypoints (%d) from %s", human["id"], len(points),
              ", ".join(f"{p['name']}={len(p['influences'])}j" for p in points[:5]) + ", ...")
     return points
@@ -66,6 +91,10 @@ def _coco_points(human: dict, meta: dict, ann: dict) -> list:
 
 def _overlay_on(cfg: dict) -> bool:
     return bool((cfg["annotations"].get("overlay") or {}).get("enabled", True))
+
+
+def _overlay_output(cfg: dict) -> str:
+    return (cfg["annotations"].get("overlay") or {}).get("output", "separate")
 
 
 def _annotation_points(human: dict, meta: dict, ann: dict) -> list:
@@ -146,8 +175,10 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
             v["capture"] = dict(capture_by_sd[v["sd"]], dir=str(Path(v["timeline"]).parent))
         need, free = capture_disk_estimate(cfg, visits), shutil.disk_usage(output_root).free
         log.info("Capture: about %.1f GB for %d visit(s), %.1f GB free on %s", need / 1e9, len(visits), free / 1e9, output_root)
-        log.info("Capture: annotations/<frame>.json %s; annotations drawn into RGB: %s; COCO keypoints: %s",
-                 "on" if cfg["annotations"].get("enabled", True) else "off", "on" if _overlay_on(cfg) else "off",
+        log.info("Capture: annotations/<frame>.json %s; annotation overlay: %s; COCO keypoints: %s",
+                 "on" if cfg["annotations"].get("enabled", True) else "off",
+                 ("<CAMERA>/Annotated/ (RGB clean)" if _overlay_output(cfg) == "separate" else "drawn into RGB")
+                 if _overlay_on(cfg) else "off",
                  ("on, images in <CAMERA>/COCO/" if (cfg["annotations"].get("coco") or {}).get("image", True) else "on")
                  if coco.enabled(cfg["annotations"]) else "off")
         if need * 1.15 > free:
@@ -165,9 +196,11 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
                          "cameras": [c["name"] for c in capture_by_sd[sd_name]["cameras"]],
                          "fps": cfg["isaac"].get("fps", 30) / every_n_frames(cfg),
                          "sim_fps": cfg["isaac"].get("fps", 30), "every_n_frames": every_n_frames(cfg),
-                         # annotations/<frame>.json written; overlay: the RGB images have the points drawn in
+                         # annotations/<frame>.json written; overlay: annotated images (overlay_output separate:
+                         # <CAMERA>/Annotated/, RGB clean; rgb: drawn into the RGB images)
                          "annotations": bool(human["annotation_points"]),
                          "overlay": bool(human["annotation_points"]) and _overlay_on(cfg),
+                         "overlay_output": _overlay_output(cfg),
                          # COCO keypoints in annotations/<frame>.json and <CAMERA>/coco_keypoints.json
                          "coco": bool(human["coco_points"]),
                          "coco_images": bool(human["coco_points"])

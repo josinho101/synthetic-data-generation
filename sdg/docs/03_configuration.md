@@ -14,7 +14,7 @@ anything starts, and errors end the run with exit code 2.
 | `retarget_zanatomy.yaml` | Z-Anatomy anatomical joint → behavior rig tag map, root joint, skeleton axes |
 | `retarget_mpfb.yaml` | MPFB joint → behavior rig tag map, inserted root joint, skeleton axes |
 | `capture.yaml` | image capture: cameras, streams, fps ([10](10_capture.md)) |
-| `annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights and their overlay in the RGB images; COCO-17 + neck keypoints |
+| `annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights and their overlay (separate annotated images); COCO-17 + neck keypoints |
 
 ## 3.1 `run.yaml`
 
@@ -189,7 +189,7 @@ rig):
 | `--headless` / `--gui` | `isaac.headless` true / false |
 | `--keep-open` | `isaac.keep_open: true` |
 | `--no-capture` | `capture.enabled: false` |
-| `--no-overlay` | `annotations.overlay.enabled: false` (clean RGB images; the annotation JSON is still written) |
+| `--no-overlay` | `annotations.overlay.enabled: false` (no annotated images; the annotation JSON is still written) |
 | `--set KEY=VALUE` | any key, repeatable |
 | `--dry-run` | resolve inputs and print the plan; Isaac is not started and no SD folder is created |
 | `-v`, `--verbose` | also print Isaac Sim's own console output |
@@ -213,7 +213,8 @@ zanatomy_anatomical`). Humans with another rig get no annotations, and a warning
 | `landmarks.shoulder.left/right` | `acromion_l/r` on `scapula_L/R` | shoulder point |
 | `landmarks.eye.left/right` | `mesh_centre` of `eye_L/R` | eyeball centre |
 | `landmarks.ear.left/right` | `skin` `ear_canal_L/R` | centre of the ear hole |
-| `overlay.enabled` | `true` | draw the points into `RGB/<frame>.png`. **With the overlay on, the RGB images are not clean training images.** `--no-overlay` turns it off |
+| `overlay.enabled` | `true` | write annotated images (the points drawn on the frame). `--no-overlay` turns it off |
+| `overlay.output` | `separate` | `separate`: annotated copy in `<CAMERA>/Annotated/<frame>`, RGB stays clean; `rgb`: drawn into `RGB/<frame>` (not clean) |
 | `overlay.marker_radius_px` | `4` | dot radius at 720 px image height (scaled with the image height) |
 | `overlay.font_size_px` | `14` | label size at 720 px image height |
 | `overlay.label_vertebrae` | `all` | `all` or `every_2nd` (every vertebra gets a dot either way) |
@@ -225,3 +226,11 @@ zanatomy_anatomical`). Humans with another rig get no annotations, and a warning
 | `coco.bbox` | `replicator` | `replicator` (tight box of the visible person) or `keypoints` (box around the labelled keypoints) |
 | `coco.keypoints.<name>` | see the file | the 18 keypoints in COCO order + `neck`; sources as for `landmarks`, plus `midpoint` (`of: [a, b]`) |
 | `coco.depth_tolerance_m.<name>` | 0.02–0.12 | how far under the visible surface a keypoint may lie and still be visible (v = 2) |
+
+### isaac.human_mode (Unreal-baked humans)
+
+- `human_mode: auto | skinned | baked` (default `auto`): play a human's Unreal-baked clip library when it has one,
+  else the skinned human with the behaviour agent.
+- `baked_crossfade_s` (default 0.3): the crossfade between baked clips.
+
+See [11](11_baked_humans.md).

@@ -5,6 +5,8 @@ import json
 import logging
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +17,7 @@ from .paths import PROJECT_ROOT, resolve, use_mpfb
 from .unreal_runner import editor_running, make_character
 
 _LOG = logging.getLogger("mh_humans")
+_RESULTS_LOCK = threading.RLock()     # results.json: written by the Unreal and the CPU thread
 SCHEMA_VERSION = "mh-1"
 T7_STATURE_RATIO = 0.761     # stand-in until the landmark stage exists: mean T7 height / stature of mpfb humans
 
@@ -67,6 +70,39 @@ def _save_results(run_dir: Path, results: dict) -> None:
     (run_dir / "results.json").write_text(json.dumps(results, indent=2))
 
 
+def _set_result(run_dir: Path, hid: str, result: dict) -> None:
+    with _RESULTS_LOCK:
+        res = _results(run_dir)
+        res[hid] = result
+        _save_results(run_dir, res)
+
+
+def unreal_phase(spec: dict, cfg: dict, run_dir: Path, reuse_raw: bool = False) -> dict:
+    """The Unreal part of one human (one Unreal process at a time): the make (or its reused exports) and, with the
+    bake on, the bake recording. -> the make report (+ "bake_recorded")."""
+    hid = spec["id"]
+    raw_dir = raw_dir_for(cfg, run_dir, hid)
+    t = time.time()
+    if reuse_raw and (raw_dir / "make_report.json").exists():
+        _LOG.info("%s: reusing Unreal exports in %s", hid, raw_dir)
+        report = json.loads((raw_dir / "make_report.json").read_text())
+    else:
+        if editor_running():
+            raise RuntimeError("an Unreal editor is running: close it (the pipeline opens the same project)")
+        report = make_character({**spec, "name": hid}, raw_dir, cfg["unreal"])
+    report["unreal_s"] = round(time.time() - t, 1)
+    bake_cfg = cfg.get("bake") or {}
+    if bake_cfg.get("enabled"):
+        from .bake import record_bake, recording_complete
+        if not (reuse_raw and recording_complete(raw_dir)):
+            try:
+                record_bake(hid, raw_dir, bake_cfg, cfg["unreal"])
+            except Exception as e:  # noqa: BLE001  (the skinned human is still built; the warning is in <id>.json)
+                _LOG.error("%s: bake recording failed: %s", hid, e)
+                report["bake_error"] = str(e)[:300]
+    return report
+
+
 def _body_volume(usd_path, cfg: dict) -> dict:
     """Volume / weight / BMI from the closed MakeHuman-layout proxy (needs the correspondence asset)."""
     from .paths import ASSETS
@@ -115,19 +151,47 @@ def run_batch(cfg: dict, identities: list, run_dir: Path, only=None, resume=Fals
     done = _results(run_dir)
     failed = 0
     t0 = time.time()
+    overlap = bool(cfg["unreal"].get("overlap", True))
+    pool = ThreadPoolExecutor(max_workers=1) if overlap else None
+    futures = []
+
+    def fail(hid, exc):
+        _LOG.error("%s: failed: %s", hid, exc)
+        _set_result(run_dir, hid, {"status": "failed", "id": hid, "errors": [str(exc)]})
+
+    def cpu_part(sp, report):
+        try:
+            build_one(sp, cfg, run_dir, reuse_raw=recompose, report=report)
+            return True
+        except Exception as exc:                         # one failed human must not stop the batch
+            _LOG.exception("%s: CPU part failed", sp["id"])
+            fail(sp["id"], exc)
+            return False
+
     for k, sp in enumerate(specs, 1):
         if resume and done.get(sp["id"], {}).get("status") in ("ok", "warn"):
             continue
         _LOG.info("[%d/%d] %s: %s %s, %s y, %.0f cm, MST %s, %s", k, len(specs), sp["id"], sp["sex"],
                   sp["ethnicity"], sp["age_years"], sp["target_height_cm"], sp["skin_tone_mst"], sp["hair_item"])
+        if overlap:
+            # Unreal (make + bake recording) here, one at a time; the CPU part (compose, rig, conversion, validation)
+            # of this human runs on the worker while Unreal builds the next one
+            try:
+                report = unreal_phase(sp, cfg, run_dir, reuse_raw=recompose)
+            except Exception as exc:                     # one failed human must not stop the batch
+                failed += 1
+                fail(sp["id"], exc)
+                continue
+            futures.append(pool.submit(cpu_part, sp, report))
+            continue
         try:
             build_one(sp, cfg, run_dir, reuse_raw=recompose)
         except Exception as exc:                         # one failed human must not stop the batch
             failed += 1
-            _LOG.error("%s: failed: %s", sp["id"], exc)
-            res = _results(run_dir)
-            res[sp["id"]] = {"status": "failed", "id": sp["id"], "errors": [str(exc)]}
-            _save_results(run_dir, res)
+            fail(sp["id"], exc)
+    if pool:
+        failed += sum(0 if f.result() else 1 for f in futures)
+        pool.shutdown()
     res = _results(run_dir)
     summary = {"run_id": run_dir.name, "humans": len(res), "seconds": round(time.time() - t0, 1),
                "status": {s: sum(1 for r in res.values() if r.get("status") == s) for s in ("ok", "warn", "failed")}}
@@ -138,21 +202,30 @@ def run_batch(cfg: dict, identities: list, run_dir: Path, only=None, resume=Fals
     return 1 if failed else 0
 
 
-def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_raw: bool = False) -> dict:
-    """One human. spec: {id, sex, age_years, preset, body {...}, outfit, hair, eyebrows, outfit_colors, seed}."""
+def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_raw: bool = False,
+              report: dict = None) -> dict:
+    """One human. spec: {id, sex, age_years, preset, body {...}, outfit, hair, eyebrows, outfit_colors, seed}.
+    `report`: the result of unreal_phase() when the Unreal part already ran (overlapped batches): only the CPU part
+    (compose, rig, garments, bake conversion, validation) runs here."""
     hid = spec["id"]
     raw_dir = raw_dir or raw_dir_for(cfg, run_dir, hid)
     human_dir = run_dir / "humans" / hid
     timings, warnings, notes = {}, [], []
     t = time.time()
-    if reuse_raw and (raw_dir / "make_report.json").exists():
+    prepared = report is not None
+    if prepared:
+        timings["unreal"] = report.get("unreal_s", 0.0)
+        if report.get("bake_error"):
+            warnings.append(f"bake failed: {report['bake_error'][:200]}")
+    elif reuse_raw and (raw_dir / "make_report.json").exists():
         _LOG.info("%s: reusing Unreal exports in %s", hid, raw_dir)
         report = json.loads((raw_dir / "make_report.json").read_text())
     else:
         if editor_running():
             raise RuntimeError("an Unreal editor is running: close it (the pipeline opens the same project)")
         report = make_character({**spec, "name": hid}, raw_dir, cfg["unreal"])
-    timings["unreal"] = round(time.time() - t, 1)
+    if not prepared:
+        timings["unreal"] = round(time.time() - t, 1)
     for k, v in (report.get("steps") or {}).items():
         if v.get("ok"):
             continue
@@ -168,8 +241,15 @@ def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_
     comp = compose(raw_dir, hid, human_dir, hair_rgb=tuple(spec.get("hair_rgb") or (0.1, 0.07, 0.05)),
                    eyebrow_rgb=spec.get("eyebrow_rgb"), mat_cfg=cfg["metahuman"].get("materials"),
                    garment_colors=spec.get("garment_colors"),
-                   garment_detail=float((cfg["metahuman"].get("garment_colors") or {}).get("detail", 0.8)))
+                   garment_detail=float((cfg["metahuman"].get("garment_colors") or {}).get("detail", 0.8)),
+                   skin_cfg=(cfg["metahuman"].get("skinning") or {}).get("shoulder_blend"))
     timings["compose"] = round(time.time() - t, 1)
+    bake_cfg = cfg.get("bake") or {}
+    if bake_cfg.get("enabled"):
+        # the Unreal bake maps onto the composed geometry as Unreal fitted it: keep a copy from before Z-Anatomy and
+        # the garment relax (mh_humans/bake.py)
+        (raw_dir / "bake").mkdir(parents=True, exist_ok=True)
+        shutil.copy(comp["usd"], raw_dir / "bake" / f"{hid}_bake_source.usd")
     body_extra = _body_volume(comp["usd"], cfg)
 
     lift = comp["footwear_lift_m"]
@@ -205,10 +285,48 @@ def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_
         "skeleton": {"rig": "metahuman", "bone_count": len(comp["joints"]), "usd_root_prim": f"/{hid}",
                      "usd_skeleton_prim": comp["skeleton_prim"]},
         "landmarks": {"T7": {"rest_position_m": [0.0, 0.0, round(T7_STATURE_RATIO * stature + lift, 4)],
-                              "approximate": f"stand-in {T7_STATURE_RATIO} x stature"}},
+                              "approximate": f"stand-in {T7_STATURE_RATIO} x stature"},
+                      **{name: {"rest_position_m": [round(float(v), 5) for v in comp["base_points_m"][i] + [0, 0, lift]],
+                                "vertex": int(i), "mesh": "base"}
+                         for name, i in (cfg["metahuman"].get("landmark_vertices") or {}).items()}},
         "files": {"usd": f"{hid}.usd", "textures": "textures/", "preview": None},
         "timings": timings, "warnings": warnings, "notes": notes,
     }
+
+    sk_cfg = cfg["metahuman"].get("skeleton") or {}
+    if sk_cfg.get("layer", "zanatomy") == "zanatomy":
+        # Z-Anatomy anatomical rig (mh_humans/zanatomy.py): same rig, bone meshes, anatomy points and landmarks as
+        # mpfb-humans' zanatomy layer, so sdg's annotations / retarget_zanatomy apply
+        t = time.time()
+        from .zanatomy import apply as zanatomy_apply
+        z = zanatomy_apply(comp["usd"], meta, sk_cfg.get("overrides"))
+        timings["skeleton"] = round(time.time() - t, 1)
+        meta["anatomy"] = z["anatomy"]
+        meta["skeleton"] = dict(meta["skeleton"], **z["skeleton"])
+        meta["landmarks"] = {**meta["landmarks"], **z["landmarks"]}      # T7 stand-in -> fitted T7
+        meta["skeleton_layer"] = z["info"]
+        warnings += z["warnings"]
+
+    gw = (cfg["metahuman"].get("skinning") or {}).get("garment_weights") or {}
+    if gw.get("source", "body") in ("body", "outfit"):
+        # clothes take the body's skin weights (mh_humans/garment_weights.py): they move with the skin beneath them
+        t = time.time()
+        from .garment_weights import transfer
+        meta["garment_weights"] = {"source": gw.get("source", "body"), "meshes": transfer(comp["usd"], gw)}
+        timings["garment_weights"] = round(time.time() - t, 1)
+
+    if bake_cfg.get("enabled") and not (prepared and report.get("bake_error")):
+        # Unreal bake: clip library with Unreal's own deformation (humans/<id>/<id>_motion.npz)
+        t = time.time()
+        from .bake import run_bake
+        try:
+            meta["bake"] = run_bake(hid, raw_dir, human_dir, meta, bake_cfg, cfg["unreal"],
+                                    reuse=reuse_raw or prepared)
+            meta["files"]["motion"] = meta["bake"]["motion"]
+        except Exception as e:  # noqa: BLE001  (the skinned human is still delivered)
+            _LOG.exception("%s: bake failed", hid)
+            warnings.append(f"bake failed: {str(e)[:200]}")
+        timings["bake"] = round(time.time() - t, 1)
 
     t = time.time()
     use_mpfb()
@@ -233,9 +351,10 @@ def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_
     result = {"status": status, "id": hid, "height_cm": meta["body"]["height_cm"], "usd": comp["usd"],
               "json": str(human_dir / f"{hid}.json"), "warnings": warnings, "errors": val.get("errors", []),
               "timings": timings}
-    results = _results(run_dir)
-    results[hid] = result
-    _save_results(run_dir, results)
+    _set_result(run_dir, hid, result)
     _LOG.info("%s: %s (%.1f cm, %s)", hid, status, meta["body"]["height_cm"],
               ", ".join(f"{k} {v}s" for k, v in timings.items()))
+    if status != "failed" and not cfg["unreal"].get("keep_raw", True) and raw_dir.exists():
+        # Unreal exports + bake recording are only needed to recompose / re-convert without Unreal (~0.7 GB / human)
+        shutil.rmtree(raw_dir, ignore_errors=True)
     return result

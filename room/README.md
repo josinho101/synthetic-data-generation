@@ -24,8 +24,8 @@ Every room has:
   (amber, charcoal, blue) and always darkened to contrast with the floor;
 - an **entrance marker** just inside the connecting door, where the patient first stands still in the
   X-ray room (tape outline + footprints facing into the room, `EntranceStand` anchor);
-- **diffuse ceiling panel lights** (2×2 / 2×4 ft troffers). Illuminance is drawn from 100–1000 lux
-  (mean 500). Colour temperature is drawn by class: warm 2700–3500 K, neutral 3500–4500 K, cool 4500–6500 K;
+- **diffuse ceiling panel lights** (2×2 / 2×4 ft troffers). Illuminance is drawn from 1000–2200 lux
+  (mean 1500). Colour temperature is drawn by class: warm 2700–3500 K, neutral 3500–4500 K, cool 4500–6500 K;
 - **mild glare** on equipment surfaces: semi-gloss clearcoat paint and chrome grips and rail;
 - **cameras** (configurable in `configs/cameras.yaml`): two high in the corners of the wall
   opposite the connecting door (`CeilingCam_FarLeft`, `CeilingCam_FarRight`), one in the check-in room (`CeilingCam_CheckIn`),

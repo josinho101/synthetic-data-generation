@@ -49,7 +49,7 @@ def parse_args(argv=None):
     mode.add_argument("--gui", action="store_true", help="run Isaac Sim with a window (default unless isaac.headless)")
     parser.add_argument("--no-capture", action="store_true", help="animate only, no image capture (capture.enabled)")
     parser.add_argument("--no-overlay", action="store_true",
-                        help="do not draw the annotations into the RGB images (annotations.overlay.enabled)")
+                        help="no annotated images (<CAMERA>/Annotated/; annotations.overlay.enabled)")
     parser.add_argument("--no-coco", action="store_true",
                         help="no COCO keypoints / COCO images (annotations.coco.enabled)")
     parser.add_argument("--keep-open", action="store_true", help="GUI: keep Isaac Sim open after the last visit")

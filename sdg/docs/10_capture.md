@@ -13,6 +13,7 @@ output/sdg/run-20261021-193000/SD.00003/
     ├── frames.csv                   frame, time_s, step, op, projection, fov_light
     ├── annotations/000001.json …    vertebra, hip, shoulder, eye, ear heights (cm) + COCO keypoints of the frame (10.5, 10.6)
     ├── FAR_LEFT/RGB/000001.png …            CeilingCam_FarLeft
+    ├── FAR_LEFT/Annotated/000001.png …      copy of the RGB frame with the anatomy overlay (10.5; RGB stays clean)
     ├── FAR_LEFT/COCO/000001.png …           clean frame with the COCO keypoint skeleton (10.6)
     ├── FAR_LEFT/coco_keypoints.json         COCO person_keypoints file of the camera (10.6)
     ├── FAR_LEFT/Depth/000001.png …          uint16, millimetres (npy: float32 metres)
@@ -146,7 +147,9 @@ SkelRoot's world matrix). The agent API cannot be used because it only knows the
 the scapula. On the first frame the log compares `femur_L` and `skull` with the agent's own `LeftLeg` and `Head`
 (`annotations: femur_L vs agent LeftLeg: 0.3 cm`). More than 2 cm is a warning.
 
-**Overlay in the RGB images** (`overlay.enabled: true`, default). Each point is projected with that frame's camera
+**Annotated images** (`overlay.enabled: true`, default; `overlay.output: separate`, default): the overlay is drawn
+into a copy of each RGB frame, `<CAMERA>/Annotated/<frame>.png|jpg`; `RGB/<frame>` stays a clean training image.
+`overlay.output: rgb` draws into the RGB frame itself instead (old behaviour). Each point is projected with that frame's camera
 view and projection, read from the USD camera prim (`UsdGeom.Camera` → `Gf.Frustum`, so the moving TOP / FRONT
 cameras stay correct; the Replicator `camera_params` annotator crashes Isaac 6.2 in GUI runs). It is drawn as a dot
 with its label and height in cm. Vertebra labels alternate between a column left and a column right of the spine,
@@ -156,9 +159,10 @@ overlay; this includes the far-side eye and ear in lateral views (there is no vi
 
 ![Overlay layout (synthetic camera, rest pose)](images/annotation_overlay.png)
 
-> **The RGB images with the overlay are not clean training images.** Use `--no-overlay` (or
-> `--set annotations.overlay.enabled=false`) for clean images; the JSON files are written either way.
-> `sd_info.json → capture.overlay` records which it was, and the log prints `annotations drawn into RGB: on|off`.
+> With `overlay.output: separate` the RGB images are clean training images. With `overlay.output: rgb` they are not.
+> `--no-overlay` (or `--set annotations.overlay.enabled=false`) writes no annotated images at all; the JSON files are
+> written either way. `sd_info.json → capture.overlay / overlay_output` record which it was, and the log prints
+> `annotation overlay: <CAMERA>/Annotated/ (RGB clean) | drawn into RGB | off`.
 
 ## 10.6 COCO keypoints
 

@@ -6,7 +6,10 @@ engine: /home/gehc-1/UnrealEngine/UE_5.8
 project: /home/gehc-1/Joseph/MHProject/SampleProject/SampleProject.uproject
 package: /Game/MHChars                 # project folder for the generated characters (+ /Build, /Geometry)
 timeout_s: 1800                        # one character (rig + textures + build + exports took ~7.5 min)
+overlap: true                          # batch: CPU part of a human (compose, rig, bake conversion) runs while Unreal
+                                       # builds the next one (one Unreal process at a time)
 retries: 1                             # re-run a failed character once (cloud hiccups)
 extra_args: [-unattended, -nosplash, -nopause, -RenderOffscreen, -stdout, -EnablePlugins=USDImporter]
-keep_raw: true                         # keep <run>/raw/<id>/ (Unreal exports) after composing
+keep_raw: false                        # keep <run>/raw/<id>/ (Unreal exports + bake recording, ~0.7 GB / human) after a
+                                       # successful build; only needed for --recompose without Unreal
 texture_resolution: 4096               # skin texture sources from the MetaHuman cloud: 2048 / 4096 / 8192 (animated wrinkle maps always 2048)

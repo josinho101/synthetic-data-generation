@@ -8,6 +8,11 @@ realtime: true                                 # GUI: play at wall-clock speed; 
 viewport_camera: CeilingCam_FarLeft             # GUI: room camera the viewport looks through (null = Isaac's default view)
 keep_open: false                               # GUI: keep Isaac open after the last visit (close the window to end)
 fps: 30
+# Humans with an Unreal bake (mh-humans bake.enabled: <id>_clips.usd + <id>_tracks.npz) are played from their clip
+# library (Unreal's own deformation; sdg_xray/baked_motion.py, isaac/run_exam.py BakedPatient); others are skinned and
+# driven by the behavior agent. auto: baked when available | skinned: always the agent | baked: required
+human_mode: auto
+baked_crossfade_s: 0.3                         # linear crossfade between baked clips (s)
 debug_hands: false                             # print each wrist's offset from the pose anchor vs the pose clip (tuning poses.yaml)
 debug_capture_dir: null                        # folder: PNG snapshots of the patient at each pose (debugging)
 debug_capture_every_step: false                # with debug_capture_dir: also capture after every step

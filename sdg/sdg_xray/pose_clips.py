@@ -81,7 +81,7 @@ def _mirror(spec: dict) -> dict:
     return out
 
 
-def _idle_elbow_hinges(index, parents, local) -> dict:
+def _idle_elbow_hinges(index, parents, local, arm=ARM) -> dict:
     """{side: elbow hinge (bend-plane normal, world)} of the idle arms, both taken from the arm with the larger bend.
 
     The library's idle bends one elbow ~15 deg and leaves the other almost straight (~4 deg): the straight arm's
@@ -91,7 +91,7 @@ def _idle_elbow_hinges(index, parents, local) -> dict:
     world = _fk(local, parents)
     normals = {}
     for side in ("left", "right"):
-        up, lo, wrist = (index[n] for n in ARM[side][1:4])
+        up, lo, wrist = (index[n] for n in arm[side][1:4])
         s, e, w = (world[i].ExtractTranslation() for i in (up, lo, wrist))
         normals[side] = Gf.Cross(e - s, w - e)
     ref = max(normals, key=lambda k: normals[k].GetLength())
@@ -102,22 +102,41 @@ def _idle_elbow_hinges(index, parents, local) -> dict:
     return {ref: n, other: Gf.Vec3d(n[0], -n[1], -n[2])}
 
 
-def posed_arm_locals(joints, parents, base_local, pose: dict) -> dict:
-    """{joint index: local matrix} of the arm joints for one arm pose, solved on the base (idle frame) pose."""
+def posed_arm_locals(joints, parents, base_local, pose: dict, arm: dict = None, anchors: dict = None) -> dict:
+    """{joint index: local matrix} of the arm joints for one arm pose, solved on the base (idle frame) pose.
+
+    `arm` / `anchors` map the library joint names to another skeleton (e.g. the MetaHuman body for mh-humans' Unreal
+    bake: {"left": ("clavicle_l", "upperarm_l", ...)}, {"Pelvis": "pelvis", "Head": "head"}); the skeleton must be in
+    the library frame (+X = left, +Y = up, +Z = front)."""
+    arm = arm or ARM
     index = {j.split("/")[-1]: i for i, j in enumerate(joints)}
     anchor = pose.get("anchor", "Head")
+    anchor = (anchors or {}).get(anchor, anchor)
     if anchor not in index:
-        raise ClipError(f"anchor joint {anchor!r} not in the motion library skeleton")
+        raise ClipError(f"anchor joint {anchor!r} not in the skeleton")
     local = [Gf.Matrix4d(m) for m in base_local]
-    hinges = _idle_elbow_hinges(index, parents, local)
+    hinges = _idle_elbow_hinges(index, parents, local, arm)
     for side in ("left", "right"):
         spec = pose.get(side) or (_mirror(pose["left"]) if side == "right" and "left" in pose else None)
         if not spec:
             continue
-        clav, up, lo, wrist, middle, idx_f, pinky = (index[n] for n in ARM[side])
+        clav, up, lo, wrist, middle, idx_f, pinky = (index[n] for n in arm[side])
         world = _fk(local, parents)
-        s, e, w = (world[i].ExtractTranslation() for i in (up, lo, wrist))
         target = world[index[anchor]].ExtractTranslation() + Gf.Vec3d(*spec["wrist_cm"])
+        # shoulder girdle: the clavicle takes a share of the arm's elevation (scapulohumeral rhythm), so the raise
+        # is not all at the shoulder joint (anatomically wrong, and it folds the skinned shoulder)
+        share, cap = float(pose.get("clavicle_share", 0.0)), float(pose.get("clavicle_max_deg", 20.0))
+        if share > 0:
+            s0 = world[up].ExtractTranslation()
+            elev = math.degrees(math.acos(max(-1.0, min(1.0, Gf.Dot((target - s0).GetNormalized(),
+                                                                     Gf.Vec3d(0, -1, 0))))))
+            deg = min(cap, share * max(0.0, elev - float(pose.get("clavicle_from_deg", 30.0))))
+            if deg > 0:
+                r = Gf.Matrix3d(1.0).SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), deg if side == "left" else -deg))
+                local[clav] = _rotation_about(world[clav], r, world[clav].ExtractTranslation()) * \
+                    world[parents[clav]].GetInverse()
+                world = _fk(local, parents)
+        s, e, w = (world[i].ExtractTranslation() for i in (up, lo, wrist))
         a, b = (e - s).GetLength(), (w - e).GetLength()
         to_t = target - s
         d = min(max(to_t.GetLength(), abs(a - b) + 1e-3), a + b - 1e-3)
@@ -171,7 +190,7 @@ def posed_arm_locals(joints, parents, base_local, pose: dict) -> dict:
         roll = float(spec.get("forearm_roll_share", 0.6)) * best
         local[wrist] = hand_local(roll)
         local[wrist] = hand_local(roll)          # (re-evaluated so local[lo] holds this roll)
-    arm_joints = {index[n] for side in ("left", "right") for n in ARM[side][1:4]}
+    arm_joints = {index[n] for side in ("left", "right") for n in arm[side][(0 if pose.get("clavicle_share") else 1):4]}
     return {i: local[i] for i in arm_joints}
 
 
@@ -221,7 +240,8 @@ def write_pose_clip(path: str, action_name: str, joints, idle_frames, pose: dict
     posed_q = {i: Gf.Quatf(m.ExtractRotationQuat()) for i, m in posed.items()}
     via_q = None
     if pose.get("via"):        # intermediate arm pose on the way in and out (e.g. elbows out, hands up)
-        via_pose = {"anchor": pose.get("anchor", "Head"), "left": pose["via"]}
+        via_pose = {"anchor": pose.get("anchor", "Head"), "left": pose["via"],
+                    **{k: pose[k] for k in ("clavicle_share", "clavicle_max_deg", "clavicle_from_deg") if k in pose}}
         if pose.get("via_right"):
             via_pose["right"] = pose["via_right"]
         via_q = {i: Gf.Quatf(m.ExtractRotationQuat()) for i, m in posed_arm_locals(joints, parents, base, via_pose).items()}

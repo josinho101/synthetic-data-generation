@@ -3,7 +3,8 @@
 #
 #   <SD>/<EXAM>/annotations/<frame>.json   heights in cm above the room floor, same <frame> number (000001 ...) as
 #                                          <CAMERA>/RGB/<frame>.png, Depth/<frame>.png and frames.csv
-#   overlay                                the same points drawn into every RGB image (switch off for clean images)
+#   <CAMERA>/Annotated/<frame>.png         overlay: the same points drawn into a copy of every RGB frame
+#                                          (RGB/<frame>.png stays clean; overlay.output: rgb draws into RGB instead)
 #
 # Points move with the animated skeleton:
 #   vertebrae  mid-point of each vertebra = bounding-box centre of its Z-Anatomy bone mesh (<mesh_prefix><level>),
@@ -35,10 +36,12 @@ landmarks:
     left:  {source: skin, point: ear_canal_L}
     right: {source: skin, point: ear_canal_R}
 
-# Drawn into RGB/<frame>.png|jpg. With the overlay on, the RGB images are NOT clean training images.
+# output: separate (default) -> <CAMERA>/Annotated/<frame>.png|jpg, a copy of the frame with the points drawn; the
+# RGB frames stay clean training images. output: rgb -> drawn into RGB/<frame> itself (old behaviour, not clean).
 # Off: --no-overlay or --set annotations.overlay.enabled=false (the JSON files are still written).
 overlay:
   enabled: true
+  output: separate
   marker_radius_px: 4             # at 720 px image height; scaled with the image height
   font_size_px: 14                # at 720 px image height; scaled with the image height
   label_vertebrae: all            # all | every_2nd (every vertebra gets a dot either way)
@@ -82,6 +85,27 @@ coco:
     left_ankle:     {point: ankle_l, joint: talus_L}
     right_ankle:    {point: ankle_r, joint: talus_R}
     neck:           {source: midpoint, of: [left_shoulder, right_shoulder]}   # alternative: {point: iv_C7_T1, joint: vertebra_C7}
+  keypoints_by_rig:               # rig id (<id>.json -> skeleton.rig) -> its own keypoint specs (same keys and order)
+    metahuman:                    # MetaHuman humans (mh-humans): joint centres of the UE body skeleton; nose / ears are
+                                  # skin vertices of the shared MetaHuman topology (mh-humans metahuman.yaml landmark_vertices)
+      nose:           {source: skin, point: pronasale}
+      left_eye:       {source: mesh_centre, mesh: eye_L}
+      right_eye:      {source: mesh_centre, mesh: eye_R}
+      left_ear:       {source: skin, point: ear_centre_L}
+      right_ear:      {source: skin, point: ear_centre_R}
+      left_shoulder:  {source: joint, joint: upperarm_l}
+      right_shoulder: {source: joint, joint: upperarm_r}
+      left_elbow:     {source: joint, joint: lowerarm_l}
+      right_elbow:    {source: joint, joint: lowerarm_r}
+      left_wrist:     {source: joint, joint: hand_l}
+      right_wrist:    {source: joint, joint: hand_r}
+      left_hip:       {source: joint, joint: thigh_l}
+      right_hip:      {source: joint, joint: thigh_r}
+      left_knee:      {source: joint, joint: calf_l}
+      right_knee:     {source: joint, joint: calf_r}
+      left_ankle:     {source: joint, joint: foot_l}
+      right_ankle:    {source: joint, joint: foot_r}
+      neck:           {source: midpoint, of: [left_shoulder, right_shoulder]}
   depth_tolerance_m:              # how far under the visible surface a keypoint may lie and still count as visible
     nose: 0.02
     left_eye: 0.03

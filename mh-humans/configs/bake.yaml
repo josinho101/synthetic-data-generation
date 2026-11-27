@@ -1,0 +1,46 @@
+# -----------------------------------------------------------------------------
+# Unreal bake (mh_humans/bake.py, ue/bake_clips.py, docs/05_unreal_bake.md): after a human is built, Unreal plays a
+# library of motion clips on it and records its own deformation (skinning + RigLogic body correctives, garments on
+# the body pose). The recording is mapped onto the composed USD: humans/<id>/<id>_clips.usd (time-sampled meshes) and
+# <id>_tracks.npz (joint matrices for sdg's annotations). sdg plays the clips (sdg/configs/isaac.yaml human_mode).
+# -----------------------------------------------------------------------------
+enabled: true
+fps: 15                        # recorded frames per second (sdg interpolates linearly between samples)
+timeout_s: 1800                # one Unreal stage
+wait_ticks: 2                  # editor ticks between setting a clip time and reading the posed meshes
+ref_wait: 30                   # ticks before the rest capture (the follower outfit's vertex order settles)
+
+# Clips taken from the engine's MetaHuman content (Unreal path; start_s / end_s optional, loop for sdg)
+idle_anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Stand_Idle_Loop
+# loop: true (wraps; the clip must end where it starts) | pingpong (forwards, then backwards: a cut-out piece of a
+# longer loop) | false (clamps)
+clips:
+  - {name: idle, anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Stand_Idle_Loop, end_s: 4.0, loop: pingpong}
+  - {name: walk_loop, anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Walk_Loop_F, end_s: 1.0, loop: true}   # one gait cycle
+walk_speed_mps: 1.4            # ground speed of walk_loop at its own rate (measured 2026-11-27: 1 s gait cycle,
+                               # ~0.88 m stance travel in 0.6 s); sdg scales the playback to its walk speed
+
+# X-ray arm poses: one clip per entry of sdg's poses.yaml arm_poses (default: all), authored in Unreal from the idle:
+# up (poses.yaml timing.arms_up_s) | hold (pose_hold_s) | down (timing.arms_down_s)
+poses_yaml: ../sdg/configs/poses.yaml
+poses: [hands_on_hip, hands_on_head]
+pose_hold_s: 2.5               # baked hold; covers sdg's settle + fov + hold_after (2.3 s); longer holds clamp at its end
+pose_solve:
+  scale_to_body: true          # poses.yaml wrist offsets are for the ~1.8 m motion-library rig: scale by head height
+  ref_head_cm: 162             # head-joint height of that rig
+
+# Mapping onto the composed USD (mh_humans/bake.py convert)
+tol_mm: 5                      # a USD vertex this close to Unreal's surface counts as mapped (report only)
+max_fit_residual_mm: 1.0       # the Unreal rest capture must match the composed USD this well
+neck_blend_m: 0.02             # head-mesh skin under a garment: blend from the neck joints to the garment
+inflate_outer_m: 0.008         # garments pushed out along their normals each frame (no cloth simulation):
+inflate_m: 0.005               # outer layer (outer_garments) / everything else
+outer_garments: [shirt, jacket, top, hoodie, sweater, coat]
+hide_subsets: [body_skin]      # body skin removed where covered (head skin, incl. the neck, stays)
+hide_min_cover: 0.5            # a face goes when at least this share of its corners is covered
+
+# Storage (humans/<id>/<id>_motion.npz): principal components of the visible vertices' motion, k = the first of
+# pca_k meeting max error pca_max_mm and pca_p9999_mm (99.99 % of vertex-frames)
+pca_k: [48, 64, 96, 128, 160]
+pca_max_mm: 6.0
+pca_p9999_mm: 1.0

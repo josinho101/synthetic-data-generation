@@ -195,3 +195,35 @@ def test_facial_hair_items_have_painted_version(cfg):
                 if item:
                     d = assets / folder / item.replace("WI_", "")
                     assert any("baked" in p.name.lower() for p in d.iterdir()), item
+
+
+def test_metahuman_weight_map_rules():
+    from mh_humans.zanatomy import metahuman_bone
+    cases = {"pelvis": "pelvis", "spine_03": "SPLIT", "neck_02": "SPLIT", "head": "skull",
+             "clavicle_l": "clavicle_L", "clavicle_scap_r": "scapula_R", "spine_04_latissimus_l": "scapula_L",
+             "upperarm_out_l": "humerus_L", "upperarm_twistCor_02_r": "humerus_R", "lowerarm_l": "ulna_L",
+             "lowerarm_twist_01_l": "radius_L", "hand_r": "carpus_R", "thumb_01_l": "metacarpal1_L",
+             "index_metacarpal_l": "metacarpal2_L", "index_02_dip_l": "middle_phalanx2_hand_L",
+             "pinky_01_palm_r": "metacarpal5_R", "thigh_bck_lwr_l": "femur_L", "calf_knee_r": "tibia_R",
+             "foot_l": "talus_L", "ball_r": "midfoot_R", "bigtoe_02_l": "distal_phalanx1_foot_L"}
+    for leaf, bone in cases.items():
+        path = ("root/pelvis/spine_01/spine_02/spine_03/spine_04/spine_05/neck_01/neck_02/head/" + leaf
+                if leaf == "head" else leaf)
+        assert metahuman_bone(leaf, path) == bone, leaf
+
+
+def test_metahuman_weight_map_covers_skeleton():
+    import glob
+    from mh_humans.paths import use_mpfb
+    from mh_humans.zanatomy import layer_config, metahuman_weight_map
+    raws = sorted(glob.glob(str(Path(__file__).resolve().parents[2] / "output/humans/*/raw/*/geometry/*_Body.usda")))
+    if not raws:
+        pytest.skip("no MetaHuman Unreal export in output/humans")
+    use_mpfb()
+    from pxr import Usd, UsdSkel
+    from sdg_humans.skeleton.zanatomy.reference import load, resolve_dir
+    st = Usd.Stage.Open(raws[-1])
+    joints = [str(j) for j in next(UsdSkel.Skeleton(p) for p in st.Traverse()
+                                   if p.IsA(UsdSkel.Skeleton)).GetJointsAttr().Get()]
+    wm = metahuman_weight_map(joints, load(str(resolve_dir(layer_config()))).names)
+    assert not wm["unmapped"] and len(wm["weights"]) + len(wm["spine_split"]) == len(joints)

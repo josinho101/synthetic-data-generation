@@ -9,7 +9,7 @@
 | `tagged joints do not form chains (LeftHand (carpus_L) is not below LeftForeArm (ulna_L) …)` | Z-Anatomy human built before mpfb-humans `rig_parent_overrides` (radius and ulna both under the humerus: the forearm skin would tear at the elbow) | rebuild the humans |
 | `warning: annotations: … vs agent …: N cm (warning: > 2 cm)` | the skeleton pose read through Fabric differs from the agent's own joints | report it; the annotation heights of that run are not reliable |
 | `Human H0001: no vertebra bones (rig mpfb_default): no annotations` | MPFB-rig human | use Z-Anatomy humans (mpfb-humans `skeleton.layer: zanatomy`) |
-| Annotation labels cover the patient in the RGB images | the overlay is on (default) | `--no-overlay` for clean images, or `overlay.label_vertebrae: every_2nd` |
+| Annotation labels cover the patient in the RGB images | `overlay.output: rgb` | use `overlay.output: separate` (default: annotated copies in `<CAMERA>/Annotated/`), or `overlay.label_vertebrae: every_2nd` |
 | `behavior agent height -1.70 m is implausible` / the patient walks in random directions | retarget axes auto-detected wrong | keep `up_axis: Z`, `forward_axis: MINUS Y` |
 | Isaac crashes right after Play | a character with a failed retarget | fix the retarget error above; never apply Isaac's automatic tagging to the humans |
 | `NavMesh baking failed` | the volume was not registered yet, or there is no walkable collision geometry | the script waits 10–20 updates and retries. Check that the room has colliders (`room export.physics.colliders: true`) |

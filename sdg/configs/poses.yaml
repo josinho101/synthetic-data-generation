@@ -21,6 +21,9 @@ projections:
 #   elbow    : direction the elbow points (two-bone IK bend direction)
 #   fingers  : wrist -> fingers direction;  palm: palm normal (the side the palm faces)
 #   via      : optional intermediate arm pose (same fields) passed halfway on the way in and out
+#   clavicle_share / clavicle_from_deg / clavicle_max_deg : shoulder girdle share of the arm elevation (scapulohumeral
+#              rhythm): the clavicle rises share x (elevation - from_deg), at most max_deg. Without it the whole raise
+#              is at the shoulder joint, which folds the skinned shoulder (seen on MetaHumans, 2026-11-26)
 # The library rig is ~1.8 m tall; on a patient the pose scales with the body (rotations are retargeted).
 arm_poses:
   hands_on_hip:                       # PA chest: back of the hands on the hips, palms facing out, elbows out and forward
@@ -28,15 +31,23 @@ arm_poses:
     left: {wrist_cm: [21, 10, -3], elbow: [1, 0, 0.4], fingers: [0.15, -1, -0.25], palm: [1, 0, -0.3]}
   hands_on_head:                      # laterals: hands on the crown, fingers interlaced, elbows out to the sides
     anchor: Head
+    clavicle_share: 0.15
+    clavicle_from_deg: 30
+    clavicle_max_deg: 18
     left: {wrist_cm: [10, 12, -4], elbow: [1, 0.2, -0.2], fingers: [-1, 0.2, 0], palm: [0, -1, 0]}
     via: {wrist_cm: [42, -8, 4], elbow: [0.6, -1, 0], fingers: [0, 1, 0], palm: [0, 0, 1]}   # "goal post": arms out, hands up
 
+# 2026-11-26: slowed down (was turn 1.6 / after_turn 0.4 / arms_up 1.4 / settle 0.8 / hold_after 0.5 / arms_down 1.2 /
+# between 1.0 s): the patient moved unnaturally fast; real patients take ~2-3 s to turn or raise / lower the arms.
+# Isaac's behavior system sometimes does not finish a pose action (arms never come down, "pose action still running")
+# with longer holds: 2.5 / 1.5 / 1.0 / 1.0 and 2.0 / 1.0 / 1.0 / 0.6 s (arms_up / settle / fov_on / hold_after) failed,
+# these values were tested OK. Test a change with one PA visit (--exam CHEST --projections PA) before a batch.
 timing:
-  turn_s: 1.6           # in-place turn to the projection's facing
-  after_turn_s: 0.4     # let the body settle after a turn before raising the arms
-  arms_up_s: 1.4        # blend from the idle into the pose (pose clip ActionStart)
+  turn_s: 2.8           # in-place turn to the projection's facing
+  after_turn_s: 0.8     # let the body settle after a turn before raising the arms
+  arms_up_s: 2.5        # blend from the idle into the pose (pose clip ActionStart)
   settle_s: 0.8         # still in the pose before the FOV light
   fov_on_s: 1.0         # FOV (collimator) light on
   hold_after_s: 0.5     # still in the pose after the light
-  arms_down_s: 1.2      # blend back to the idle (pose clip ActionEnd)
-  between_s: 1.0        # idle between projections
+  arms_down_s: 2.2      # blend back to the idle (pose clip ActionEnd)
+  between_s: 1.5        # idle between projections

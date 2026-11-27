@@ -136,8 +136,14 @@ materials:
   texture_max_px: 4096
   groom_max_px: 2048
   outfit_max_px: 2048
+  # Garment textures (tops / bottoms of garment_colors): Unreal bakes AO / shading and normal-map folds for its own
+  # fit and cloth simulation (a dark fold band over the lumbar hollow of the female shirt). Isaac shades the real
+  # geometry, so broad baked shading is divided out (Gaussian, sigma = sigma_frac x texture size; seams and small
+  # wrinkles stay) and the normal map tilt is scaled per garment group (top / bottom / other).
+  outfit_flatten: {enabled: true, groups: [top, bottom], sigma_frac: 0.02, strength: 1.0}
+  outfit_normal_strength: {top: 0.5, bottom: 0.8, other: 1.0}
   skin:                          # OmniSurface subsurface (cf. OmniSurface_Skin preset); SRMF: R specular, G roughness
-    subsurface_weight: 0.6
+    subsurface_weight: 0.0       # 2026-11-26: 0.6 darkened skin ~35% (hands 2x) and gave grey faces in the X-ray room (Isaac RTX)
     subsurface_scale: 0.003      # metres
     scattering_color: [3.67, 1.37, 0.68]
     coat_weight: 0.1
@@ -165,3 +171,49 @@ garment_colors:
     navy_khaki:          {top: "#2b3c63", bottom: "#a89676"}
     grey_black:          {top: "#8a8d91", bottom: "#1b1b1d"}
     charcoal_lightgrey:  {top: "#3a3c40", bottom: "#9a9da1"}
+
+# Skin weights (mh_humans/compose.py smooth_limb_blend). MetaHuman shoulders rely on corrective joints that Unreal's
+# RigLogic drives; outside Unreal (Isaac Sim: linear blend skinning, only the retargeted joints move) the shoulder
+# folds when the arm is raised. The torso <-> upper-arm blend is widened inside radius_cm of the shoulder joint (body,
+# head and every outfit mesh). Check with scripts/pose_skin_test.py (arms raised, same skinning as Isaac).
+skinning:
+  # Garment weights (mh_humans/garment_weights.py).
+  # source: outfit = keep the outfit's own (Unreal) weights; body = copy the closest body-skin weights.
+  # 2026-11-26 test: "body" tore the T-shirt (sleeve undersides took torso weights, tops of the sleeve arm weights)
+  # and the drape left a stepped hem band; both made it worse in Isaac -> outfit weights, drape off.
+  # Tops (shirt / jacket / ...) lose their thigh / leg weights (to pelvis): the hem must not fold with every step.
+  garment_weights:
+    source: outfit
+    max_influences: 4
+    blend: 1.0
+    top_exclude_bones: [femur, patella, tibia, fibula, thigh, calf]
+    # relax: tops only (relax_top). A loose top hangs straight down the back: `fill` of the lumbar hollow under the
+    # vertical envelope (shoulder blades -> buttocks) is filled on back-facing cloth up to height_m above the hem;
+    # the cloth-to-skin gap is at least min_gap_m everywhere. Outward only, smoothed; moves rest points, not weights.
+    # 2026-11-27: Unreal's fit left a 28 mm hollow -> a ridge / shadow band above the hem in Isaac; fill 0.8 -> 11 mm.
+    relax: {enabled: true, height_m: 0.40, fade_m: 0.08, back_ny: [0.4, 0.7], fill: 0.8, cell_m: 0.01, smooth_m: 0.02,
+            min_gap_m: 0.008, inner_depth_m: 0.005, max_push_m: 0.03, push_radius_m: 0.025}
+    # spine_blend: tops only; position along the pelvis -> vertebrae chain smoothed in space (Gaussian, sigma = radius_m / 2;
+    # not along mesh edges, which opened the seams), split between the 2 neighbouring bones; axial share kept.
+    # 2026-11-27: the vertebra hand-over (3-6 cm) stepped the shirt above the hem in Isaac.
+    spine_blend: {enabled: true, radius_m: 0.06}
+  shoulder_blend: {enabled: false, radius_cm: 14, iterations: 40, lambda: 0.5}   # off: widened blend notched the armpit (2026-11-26 test)
+
+# Skin landmarks by vertex index of the `base` mesh (body + head skin). Every MetaHuman shares one topology, so an
+# index is the same anatomical point on every human. Written to <id>.json -> landmarks (rest_position_m, stage space);
+# sdg uses them for COCO keypoints (configs/annotations.yaml coco.keypoints_by_rig.metahuman).
+# Found on three humans (nose tip = most anterior midline head vertex; ear centre = vertex nearest the centroid of
+# the outer ear), 2026-11-26.
+landmark_vertices:
+  pronasale: 52477
+  ear_centre_L: 33822
+  ear_centre_R: 32411
+
+# Skeleton (mh_humans/zanatomy.py). zanatomy: the MetaHuman rig is replaced by mpfb-humans' Z-Anatomy anatomical rig
+# (fitted through the MetaHuman <-> MakeHuman correspondence; vertebra / bone meshes as guides, anatomy points and
+# skin landmarks in <id>.json), so sdg's annotations and retarget_zanatomy apply. none: keep the MetaHuman rig
+# (COCO via annotations.yaml keypoints_by_rig.metahuman, no anatomical annotations).
+# overrides: keys of mpfb-humans configs/skeleton.yaml -> zanatomy for MetaHumans.
+skeleton:
+  layer: zanatomy
+  overrides: {}

@@ -36,13 +36,27 @@ def validate_coco(coco: dict) -> list:
     errors = []
     if not coco:
         return errors
-    known = {"enabled", "image", "category", "keypoints", "depth_tolerance_m", "bbox"}
+    known = {"enabled", "image", "category", "keypoints", "keypoints_by_rig", "depth_tolerance_m", "bbox"}
     errors += [f"annotations.coco.{k}: unknown key" for k in coco if k not in known]
-    kps = coco.get("keypoints") or {}
+    sets = [("keypoints", coco.get("keypoints") or {})] + [
+        (f"keypoints_by_rig.{rig}", kp or {}) for rig, kp in (coco.get("keypoints_by_rig") or {}).items()]
+    for label, kps in sets:
+        errors += _validate_keypoints(label, kps)
+    tol = coco.get("depth_tolerance_m") or {}
+    errors += [f"annotations.coco.depth_tolerance_m.{k}: unknown keypoint" for k in tol if k not in KEYPOINTS]
+    errors += [f"annotations.coco.depth_tolerance_m.{k} must be a number >= 0" for k, v in tol.items()
+               if not isinstance(v, (int, float)) or v < 0]
+    if coco.get("bbox", "replicator") not in ("replicator", "keypoints"):
+        errors.append("annotations.coco.bbox must be replicator or keypoints")
+    return errors
+
+
+def _validate_keypoints(label: str, kps: dict) -> list:
+    errors = []
     if list(kps) != list(KEYPOINTS):
-        errors.append(f"annotations.coco.keypoints must list exactly, in this order: {', '.join(KEYPOINTS)}")
+        errors.append(f"annotations.coco.{label} must list exactly, in this order: {', '.join(KEYPOINTS)}")
     for name, spec in kps.items():
-        where = f"annotations.coco.keypoints.{name}"
+        where = f"annotations.coco.{label}.{name}"
         source = (spec or {}).get("source", "bone")
         if source not in SOURCES:
             errors.append(f"{where}.source: {source!r} (allowed {', '.join(SOURCES)})")
@@ -54,12 +68,8 @@ def validate_coco(coco: dict) -> list:
             errors.append(f"{where}: source skin needs point")
         elif source == "mesh_centre" and not spec.get("mesh"):
             errors.append(f"{where}: source mesh_centre needs mesh")
-    tol = coco.get("depth_tolerance_m") or {}
-    errors += [f"annotations.coco.depth_tolerance_m.{k}: unknown keypoint" for k in tol if k not in KEYPOINTS]
-    errors += [f"annotations.coco.depth_tolerance_m.{k} must be a number >= 0" for k, v in tol.items()
-               if not isinstance(v, (int, float)) or v < 0]
-    if coco.get("bbox", "replicator") not in ("replicator", "keypoints"):
-        errors.append("annotations.coco.bbox must be replicator or keypoints")
+        elif source == "joint" and not spec.get("joint"):
+            errors.append(f"{where}: source joint needs joint")
     return errors
 
 
@@ -70,8 +80,10 @@ def enabled(ann: dict) -> bool:
 # ----------------------------------------------------------------------------------------------------------- points
 def build_points(usd_path, meta: dict, ann: dict) -> list:
     """The 18 keypoints of one human as annotation points (group "coco", name = keypoint name), in KEYPOINTS order."""
+    from .rig import rig_id
     rig = annotations.Rig(usd_path, meta, ann)
-    specs = (ann.get("coco") or {})["keypoints"]
+    coco_cfg = ann.get("coco") or {}
+    specs = (coco_cfg.get("keypoints_by_rig") or {}).get(rig_id(meta)) or coco_cfg["keypoints"]
     done = {}
     for name in KEYPOINTS:
         spec = specs[name] or {}

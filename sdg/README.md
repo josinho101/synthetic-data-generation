@@ -33,8 +33,8 @@ Every captured frame also gets `annotations/<frame>.json`: the height in cm abov
 the hips (greater trochanter), the shoulders (acromion), the eyes (eyeball centre) and the ears (centre of the ear
 hole), read from the animated skeleton, plus COCO-17 + neck keypoints per camera
 ([10.6](docs/10_capture.md#106-coco-keypoints)) with a COCO file per camera and a separate `COCO/` image. The same points are
-**drawn into the RGB images** by default, so those images are not clean. `--no-overlay` keeps them clean
-([10.5](docs/10_capture.md#105-anatomy-annotations)).
+drawn into a **separate annotated image** per frame (`<CAMERA>/Annotated/`), so the RGB images stay clean.
+`--no-overlay` writes no annotated images ([10.5](docs/10_capture.md#105-anatomy-annotations)).
 
 No scene file is written: Isaac builds the stage in memory from the room and human USDs. The record of a visit is a
 `timeline.txt` with a timestamp for every patient action.
@@ -140,7 +140,7 @@ The `t=` value is simulation time since the patient was loaded. The first column
 | `configs/retarget_zanatomy.yaml` | Z-Anatomy joint → behavior "Human" rig tag map (current humans) |
 | `configs/retarget_mpfb.yaml` | MPFB joint → behavior "Human" rig tag map (older / MPFB-rig humans) |
 | `configs/capture.yaml` | cameras, streams, fps of the image capture |
-| `configs/annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights; overlay in the RGB images (`overlay.enabled`); COCO keypoints (`coco`) |
+| `configs/annotations.yaml` | per-frame vertebra / hip / shoulder / eye / ear heights; annotated images `<CAMERA>/Annotated/` (`overlay.enabled`, `overlay.output`); COCO keypoints (`coco`) |
 
 **Adding the spine exams later** needs only configuration: define the projections in `poses.yaml` (for example
 `T_PA`, `T_LLAT`, `L_PA` with their facing and arm poses), then add `SPINE: [T_PA, T_LLAT, T_RLAT, L_PA, L_LLAT, L_RLAT]`
@@ -158,6 +158,7 @@ to `run.yaml → exams`. Each human's SD then gets a `SPINE/timeline.txt` next t
 8. [Troubleshooting](docs/08_troubleshooting.md)
 9. [Extending (spine exams, new poses, tests)](docs/09_extending.md)
 10. [Image capture (cameras, RGB / depth, left-right split, frames.csv)](docs/10_capture.md)
+11. [Unreal-baked humans (clip-library playback, human_mode)](docs/11_baked_humans.md)
 
 ## How it works
 

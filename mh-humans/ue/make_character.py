@@ -255,6 +255,10 @@ def main():
             sub.build_meta_human(character=character, params=p)
 
         step("build_meta_human", build)
+        # the build (Blueprint, meshes, AnimBPs) is saved so the Unreal bake (ue/bake_clips.py) can spawn it later
+        # without rebuilding (~4 min); it is overwritten by the next build of the same name
+        step("save_build", lambda: [eal.save_directory(f"{BUILD}/{d}", only_if_is_dirty=False, recursive=True)
+                                    for d in (NAME, "Common")])
 
         lib = unreal.MetaHumanCharacterExportBlueprintLibrary
 

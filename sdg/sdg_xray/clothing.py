@@ -123,12 +123,28 @@ def remove_faces(mesh_prim, keep_face: np.ndarray) -> int:
             keep_face if mesh.GetNormalsInterpolation() == UsdGeom.Tokens.uniform else None
         if mask is not None and val is not None and len(val) == len(mask):
             normals.Set(type(val)([x for x, k in zip(val, mask) if k]))
+    # face GeomSubsets (e.g. MetaHuman base: body_skin / head_skin material subsets): renumber to the kept faces,
+    # or the subsets point past the mesh / onto the wrong faces (Hydra: "Face maps onto a non-existent geomSubset")
+    new_index = np.cumsum(keep_face) - 1
+    for child in mesh_prim.GetChildren():
+        if child.GetTypeName() != "GeomSubset":
+            continue
+        sub = UsdGeom.Subset(child)
+        if sub.GetElementTypeAttr().Get() != UsdGeom.Tokens.face:
+            continue
+        old = np.asarray(sub.GetIndicesAttr().Get() or [], dtype=np.int64)
+        old = old[(old >= 0) & (old < len(keep_face))]
+        sub.GetIndicesAttr().Set(Vt.IntArray([int(i) for i in new_index[old[keep_face[old]]]]))
     return int((~keep_face).sum())
 
 
-def hide_body_under_clothes(skelroot, garment_names, max_dist_m=0.07, inside_m=0.006) -> dict:
+def hide_body_under_clothes(skelroot, garment_names, max_dist_m=0.07, inside_m=0.006, subsets=None,
+                            min_cover_frac=1.0) -> dict:
     """Find the body mesh and the garment meshes (by clothing item name) below `skelroot` and remove the covered
-    body faces. Returns {"garments": [...], "removed": n, "faces": total}."""
+    body faces: a face goes when at least `min_cover_frac` of its corners are covered (1.0 = all). `subsets`: names of
+    the body mesh's face GeomSubsets whose faces may be removed (None = all), e.g. ("body_skin",) keeps the head
+    skin of a MetaHuman (it reaches the shoulders under the collar). Returns {"garments": [...], "removed": n,
+    "faces": total}."""
     body, garments = None, []
     wanted = [sanitize(n).lower() for n in garment_names]
     for prim in Usd.PrimRange(skelroot):
@@ -154,7 +170,16 @@ def hide_body_under_clothes(skelroot, garment_names, max_dist_m=0.07, inside_m=0
     covered = covered_vertices(bpts, normals, np.concatenate(gtris), max_dist_m, inside_m)
     keep, k = np.ones(len(counts), dtype=bool), 0
     for f, n in enumerate(counts):
-        keep[f] = not covered[indices[k:k + n]].all()
+        c = covered[indices[k:k + n]]
+        keep[f] = not (c.all() if min_cover_frac >= 1.0 else c.mean() >= min_cover_frac)
         k += n
+    if subsets is not None:                                     # only faces of these subsets may go
+        removable = np.zeros(len(counts), dtype=bool)
+        for child in body.GetChildren():
+            if child.GetTypeName() == "GeomSubset" and child.GetName() in subsets:
+                idx = np.asarray(UsdGeom.Subset(child).GetIndicesAttr().Get() or [], dtype=np.int64)
+                removable[idx[(idx >= 0) & (idx < len(counts))]] = True
+        keep |= ~removable
     removed = remove_faces(body, keep)
-    return {"garments": [g.GetParent().GetName() for g in garments], "removed": removed, "faces": len(counts)}
+    return {"garments": [g.GetParent().GetName() for g in garments], "removed": removed, "faces": len(counts),
+            "keep": keep, "body": str(body.GetPath())}

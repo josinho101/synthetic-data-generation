@@ -2,11 +2,14 @@
 # Lighting: diffuse overhead ceiling panels (LED troffers) as UsdLux RectLights.
 # Illuminance target (lux, on the exam-room floor) -> panel luminance (nits) via sdg_room/photometry.py.
 # -----------------------------------------------------------------------------
+# 2026-11-26: raised from mean 500 / sd 180 / 100..1000 (humans looked dark in the sdg captures: overhead panels only,
+# fixed camera exposure), then again from mean 1000 / 600..1600 (user: still too dark). The panels are the only light
+# in the closed room (a dome light does not reach inside), and a standing patient's sides get far less than the floor.
 lux:
-  mean: 500
-  sd: 180
-  min: 100
-  max: 1000
+  mean: 1500
+  sd: 300
+  min: 1000
+  max: 2200
 
 cct_k:                          # colour temperature per class (K drawn uniformly inside)
   warm: [2700, 3500]
@@ -18,7 +21,7 @@ panels:
   size_weights: {"2x4": 60, "2x2": 40}
   count_exam: [2, 4]            # panels over the exam area (one row along the room)
   count_changing: 1             # 2x2 panel in the changing room
-  changing_lux: [200, 500]
+  changing_lux: [600, 1200]     # 2026-11-26: was [200, 500]
   diffuser_emissive: 0.8        # emissive tint of the diffuser mesh (look only; the RectLight emits)
 
 # Direct illuminance is computed exactly (numerical integration). Light bounced off the walls is

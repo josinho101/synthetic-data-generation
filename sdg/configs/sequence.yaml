@@ -3,7 +3,7 @@
 # (<room>.json -> anchors.stage.patient_route: entrance -> check_in -> connecting_door -> entrance_stand -> patient_stand).
 # -----------------------------------------------------------------------------
 start_outside_m: 1.5          # spawn point: this far outside the entrance door (along the door's outward normal)
-walk_speed_mps: null          # null -> behavior system default (natural gait); or e.g. 1.1
+walk_speed_mps: 0.9           # patient walking pace (2026-11-26: was null = behavior default, looked hurried); null -> default
 
 idle_s:
   outside: 2.0                # standing outside after being loaded

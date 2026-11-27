@@ -15,8 +15,9 @@ USD layout (as mpfb-humans): /<id> Xform -> <id>_rig SkelRoot (+ footwear lift) 
                        material subsets body_skin / head_skin
   <id>_eye_L / _eye_R  eyeballs (subject's left = +X), <id>_teeth, _eyelashes, _cartilage
   <id>_mh_outfit_<p>   one mesh per outfit material slot
-  <id>_hair, _eyebrows, _beard, _mustache   groom cards; card-less grooms (buzz cuts, stubble) and the scalp /
-                       face density of every groom are painted into the head skin colour from their `_baked` texture
+  <id>_hair (+ _g1 ...)  hair cards, one mesh per card group. Grooms in materials.skin_only_grooms (eyebrows,
+                       beard, mustache) get no cards; they, card-less hair (buzz cuts) and the scalp density of every
+                       groom are painted into the head skin colour from their `_baked` texture
 Materials: every material has a UsdPreviewSurface (`outputs:surface`, Blender / generic USD) and, unless disabled
 (metahuman.yaml materials.mdl), an OmniSurface MDL shader (`outputs:mdl:surface`, used by Isaac RTX): skin with
 subsurface scattering and per-pixel specular / roughness from the MetaHuman SRMF maps, hair cards with depth / strand
@@ -151,6 +152,75 @@ def remap_weights(d: dict, body_joints: list, max_inf: int = MAX_INFLUENCES):
     return out_i, out_w / s
 
 
+def _adjacency(d: dict):
+    """Vertex adjacency (scipy CSR, symmetric, row-normalised) from the polygon edges of mesh d."""
+    from scipy.sparse import coo_matrix
+    starts = np.concatenate([[0], np.cumsum(d["counts"])[:-1]])
+    nxt = np.arange(len(d["indices"])) + 1
+    ends = starts + d["counts"]
+    nxt[ends - 1] = starts                                # polygon edges wrap around
+    a, b = d["indices"], d["indices"][nxt]
+    n = len(d["points"])
+    m = coo_matrix((np.ones(2 * len(a)), (np.r_[a, b], np.r_[b, a])), shape=(n, n)).tocsr()
+    m.data[:] = 1.0
+    deg = np.asarray(m.sum(1)).ravel()
+    deg[deg == 0] = 1.0
+    return m.multiply(1.0 / deg[:, None]).tocsr()
+
+
+def smooth_limb_blend(d: dict, joints: list, bind_pos_cm: np.ndarray, cfg: dict) -> dict:
+    """Widen the skin blend between the torso and each upper arm (MetaHuman shoulders rely on RigLogic-driven
+    corrective joints that nothing drives outside Unreal; plain linear blend skinning then folds the shoulder when
+    the arm is raised). Per side: a = the vertex's weight on the upper-arm subtree; `a` is diffused over the mesh
+    (`iterations` x neighbour averaging, factor `lambda`) inside `radius_cm` of the shoulder joint with a smooth
+    falloff, and the arm / torso weights are rescaled to the new share. Weights stay <= 4 per vertex."""
+    if not cfg or not cfg.get("enabled", True) or "ji" not in d:
+        return d
+    names = [leaf(j) for j in joints]
+    idx = {n: i for i, n in enumerate(names)}
+    adj = None
+    ji, jw = d["ji"].copy(), d["jw"].astype(np.float64).copy()
+    pts = d["points"]
+    for s in ("l", "r"):
+        up, clav = idx.get(f"upperarm_{s}"), idx.get(f"clavicle_{s}")
+        if up is None or clav is None:
+            continue
+        arm_set = np.array([f"/upperarm_{s}/" in j + "/" for j in joints])
+        dist = np.linalg.norm(pts - bind_pos_cm[up], axis=1)
+        R = float(cfg.get("radius_cm", 14.0))
+        region = dist < R
+        if not region.any():
+            continue
+        if adj is None:
+            adj = _adjacency(d)
+        is_arm = arm_set[ji]
+        a = (jw * is_arm).sum(1)
+        a_s = a.copy()
+        lam = float(cfg.get("lambda", 0.5))
+        for _ in range(int(cfg.get("iterations", 40))):
+            a_s = np.where(region, (1 - lam) * a_s + lam * (adj @ a_s), a)
+        t = np.clip(1.0 - dist / R, 0.0, 1.0)
+        f = t * t * (3 - 2 * t)                          # smoothstep falloff to 0 at the region border
+        a_new = np.clip(a + f * (a_s - a), 0.0, 1.0)
+        change = region & (np.abs(a_new - a) > 1e-4)
+        for v in np.nonzero(change)[0]:
+            w, j, arm = jw[v], ji[v], is_arm[v]
+            wa, wt = (w * arm).sum(), (w * ~arm).sum()
+            target_a = a_new[v]
+            nw = np.where(arm, w * (target_a / wa) if wa > 1e-9 else 0.0,
+                          w * ((1 - target_a) / wt) if wt > 1e-9 else 0.0)
+            for need, joint in ((wa <= 1e-9 and target_a > 0, up), (wt <= 1e-9 and target_a < 1, clav)):
+                if need:                                 # the side had no joint: put its share on up / clavicle
+                    k = int(np.argmin(nw))
+                    nw[k] = target_a if joint == up else 1 - target_a
+                    j[k] = joint
+            nw = nw / max(nw.sum(), 1e-9)
+            jw[v], ji[v] = nw, j
+    out = dict(d)
+    out["ji"], out["jw"] = ji, jw.astype(np.float32)
+    return out
+
+
 def submesh(d: dict, faces: np.ndarray) -> dict:
     """Faces `faces` of mesh d as a compact mesh (vertex-interpolated data re-indexed)."""
     starts = np.concatenate([[0], np.cumsum(d["counts"])[:-1]])
@@ -199,6 +269,21 @@ def scaled(m: Gf.Matrix4d, s: float) -> Gf.Matrix4d:
 
 
 # ----------------------------------------------------------------------------------------------- USD writer
+def flatten_broad(y: np.ndarray, mask: np.ndarray, sigma_px: float, strength: float) -> np.ndarray:
+    """Divide out the broad (low-frequency) shading of a baked grey map `y` inside the UV islands `mask`: y / blur(y)
+    ^ strength, rescaled to the island mean. Unreal bakes AO / shading for its own cloth fit (e.g. a dark band over
+    the lumbar hollow); Isaac shades the actual geometry, so only fine detail (seams, small wrinkles) is kept.
+    Masked (normalised) Gaussian blur, so the island borders do not darken."""
+    if strength <= 0 or sigma_px <= 0 or not mask.any():
+        return y
+    from scipy.ndimage import gaussian_filter
+    m = mask.astype(np.float32)
+    blur = gaussian_filter(y * m, sigma_px) / np.maximum(gaussian_filter(m, sigma_px), 1e-4)
+    mean = float(y[mask].mean())
+    flat = y * (mean / np.maximum(blur, 1e-4)) ** float(strength)
+    return np.where(mask, flat, y).astype(np.float32)
+
+
 class Composer:
     def __init__(self, hid: str, out_dir: Path, mat_cfg: dict = None):
         self.hid, self.out_dir = hid, out_dir
@@ -221,6 +306,8 @@ class Composer:
         src_stage = Usd.Stage.Open(str(skel_usd))        # keep the stage alive while reading its prims
         src = UsdSkel.Skeleton(skel_prim(src_stage))
         joints = [str(j) for j in src.GetJointsAttr().Get()]
+        self.bind_pos_cm = np.array([list(Gf.Matrix4d(m).ExtractTranslation())
+                                     for m in src.GetBindTransformsAttr().Get()])
         skel = UsdSkel.Skeleton.Define(self.stage, f"{self.skelroot_path}/{self.hid}_rig")
         skel.CreateJointsAttr(joints)
         skel.CreateJointNamesAttr([leaf(j) for j in joints])
@@ -240,20 +327,26 @@ class Composer:
             im.save(dst, compress_level=3)
         return f"textures/{dst.name}"
 
-    def tinted_texture(self, ao_src: Path, rgb, name: str, max_px: int = 2048, ao_strength: float = 0.7) -> str:
+    def tinted_texture(self, ao_src: Path, rgb, name: str, max_px: int = 2048, ao_strength: float = 0.7,
+                       flatten: dict = None) -> str:
         """Base colour = linear `rgb` x softened AO (UE garment AO keeps AO in the red channel), written as sRGB.
-        Baked because UsdUVTexture `scale` is ignored by some renderers (Blender's importer)."""
+        Baked because UsdUVTexture `scale` is ignored by some renderers (Blender's importer). `flatten`
+        {sigma_frac, strength}: broad baked shading removed (flatten_broad)."""
         dst = self.tex_dir / f"{name}.png"
         im = Image.open(ao_src)
         if max(im.size) > max_px:
             im = im.resize((max_px, max_px), Image.LANCZOS)
         ao = np.asarray(im, dtype=np.float32)[..., 0] / 255.0
+        if flatten:
+            ao = np.clip(flatten_broad(ao, ao > 0.02, float(flatten.get("sigma_frac", 0.02)) * ao.shape[0],
+                                       float(flatten.get("strength", 1.0))), 0.0, 1.0)
         lin = ((1.0 - ao_strength) + ao_strength * ao)[..., None] * np.asarray(rgb, dtype=np.float32)[None, None, :]
         srgb = np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * np.power(np.clip(lin, 0, 1), 1 / 2.4) - 0.055)
         Image.fromarray((np.clip(srgb, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB").save(dst)
         return f"textures/{dst.name}"
 
-    def recolored_texture(self, src: Path, rgb, name: str, max_px: int = 2048, detail: float = 0.8) -> str:
+    def recolored_texture(self, src: Path, rgb, name: str, max_px: int = 2048, detail: float = 0.8,
+                          flatten: dict = None) -> str:
         """Garment base colour recoloured to linear `rgb`: per-pixel luminance relative to the garment's median
         (folds, seams, two-tone panels, print) ^ detail x rgb. Alpha is kept. Returns None when the texture is
         (almost) black: Unreal then colours the fabric from material parameters, and the caller uses the AO map."""
@@ -268,11 +361,31 @@ class Composer:
         ref = float(np.median(y[used] if used.any() else y))
         if ref < 0.01:
             return None
+        if flatten:
+            y = flatten_broad(y, used, float(flatten.get("sigma_frac", 0.02)) * y.shape[0],
+                              float(flatten.get("strength", 1.0)))
         rel = np.clip(y / ref, 0.0, 4.0) ** float(detail)
         out = np.clip(rel[..., None] * np.asarray(rgb, dtype=np.float32)[None, None, :], 0, 1)
         srgb = np.where(out <= 0.0031308, 12.92 * out, 1.055 * np.power(out, 1 / 2.4) - 0.055)
         rgba = np.concatenate([srgb, a[..., 3:]], axis=-1)
         Image.fromarray((rgba * 255 + 0.5).astype(np.uint8), "RGBA").save(dst, compress_level=3)
+        return f"textures/{dst.name}"
+
+    def normal_texture(self, src: Path, name: str, max_px: int, strength: float = 1.0) -> str:
+        """Tangent-space normal map with its tilt scaled by `strength` (x, y scaled, z renormalised); 1 = copy."""
+        if strength >= 0.999:
+            return self.texture(src, name, max_px)
+        dst = self.tex_dir / f"{name}.png"
+        im = Image.open(src)
+        if max(im.size) > max_px:
+            im = im.resize((max_px, max_px), Image.LANCZOS)
+        a = np.asarray(im.convert("RGBA"), dtype=np.float32) / 255.0
+        n = a[..., :3] * 2.0 - 1.0
+        n[..., :2] *= float(strength)
+        n[..., 2] = np.maximum(n[..., 2], 1e-3)
+        n /= np.linalg.norm(n, axis=-1, keepdims=True)
+        a[..., :3] = n * 0.5 + 0.5
+        Image.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").save(dst, compress_level=3)
         return f"textures/{dst.name}"
 
     def channel_texture(self, src: Path, channel: int, name: str, scale: float = 1.0, max_px: int = None) -> str:
@@ -465,7 +578,7 @@ def _garment_color(part: str, colors: dict):
 
 
 def compose_outfits(c: Composer, raw: Path, report: dict, joints: list, hid: str, colors: dict = None,
-                    detail: float = 0.8) -> list:
+                    detail: float = 0.8, skin_cfg: dict = None) -> list:
     """One mesh per outfit material slot (LOD0 sections). A preset may carry its own outfit (the engine's default
     garment): only the requested wardrobe item's meshes are kept."""
     items = []
@@ -478,6 +591,7 @@ def compose_outfits(c: Composer, raw: Path, report: dict, joints: list, hid: str
             continue
         outfit = read_mesh(raw / rel)
         outfit["ji"], outfit["jw"] = remap_weights(outfit, joints)
+        outfit = smooth_limb_blend(outfit, joints, c.bind_pos_cm, skin_cfg)
         keys = sorted(outfit["subsets"], key=lambda k: int(k.replace("Section", ""))) or [None]
         used = {}
         for k, key in enumerate(keys):              # UE lists the slots once per LOD: LOD0 section k <-> slot k
@@ -493,13 +607,21 @@ def compose_outfits(c: Composer, raw: Path, report: dict, joints: list, hid: str
             rgb = _color_of(slot.get("vectors", {})) or (0.35, 0.35, 0.38)
             mat = f"outfit_{part}"
             opx = c.mc["outfit_max_px"]
-            nrm = c.texture(raw / normal, f"{part}_normal", opx) if normal else None
             group, col = _garment_color(part, colors)
-            rec = c.recolored_texture(raw / base, col["rgb"], f"{part}_basecolor", opx, detail) if col and base else None
+            # broad baked shading off, normal map softened (configs/metahuman.yaml materials.outfit_flatten /
+            # outfit_normal_strength): Unreal baked them for its own fit, e.g. a fold band over the lumbar hollow
+            flat = c.mc.get("outfit_flatten") or {}
+            flat = flat if flat.get("enabled", True) and group in (flat.get("groups") or ["top", "bottom"]) else None
+            ns = c.mc.get("outfit_normal_strength") or {}
+            nrm = c.normal_texture(raw / normal, f"{part}_normal", opx, float(ns.get(group or "other", 1.0))) \
+                if normal else None
+            rec = c.recolored_texture(raw / base, col["rgb"], f"{part}_basecolor", opx, detail, flat) \
+                if col and base else None
             if rec:
                 c.material(mat, base=rec, normal=nrm, roughness=0.75, omni={})
             elif col:
-                c.material(mat, base=c.tinted_texture(raw / ao, col["rgb"], f"{part}_basecolor") if ao else None,
+                c.material(mat, base=c.tinted_texture(raw / ao, col["rgb"], f"{part}_basecolor", flatten=flat)
+                           if ao else None,
                            color=tuple(col["rgb"]), normal=nrm, roughness=0.75, omni={})
             elif base:
                 c.material(mat, base=c.texture(raw / base, f"{part}_basecolor", opx), normal=nrm, roughness=0.75, omni={})
@@ -643,7 +765,8 @@ def bake_groom_layers(head_base: Path, raw: Path, report: dict, hair_rgb, eyebro
 
 # ----------------------------------------------------------------------------------------------- entry point
 def compose(raw: Path, hid: str, human_dir: Path, hair_rgb=(0.10, 0.07, 0.05), eyebrow_rgb=None,
-            mat_cfg: dict = None, garment_colors: dict = None, garment_detail: float = 0.8) -> dict:
+            mat_cfg: dict = None, garment_colors: dict = None, garment_detail: float = 0.8,
+            skin_cfg: dict = None) -> dict:
     """Write <human_dir>/<id>.usd. -> {usd, skeleton_prim, joints, parts, clothing_items, grooms, stature_m,
     footwear_lift_m, body_points_cm (base points, skeleton space, cm), report}."""
     report = json.loads((raw / "make_report.json").read_text())
@@ -690,6 +813,7 @@ def compose(raw: Path, hid: str, human_dir: Path, hair_rgb=(0.10, 0.07, 0.05), e
     # base = body + head skin, one mesh with two material subsets
     skin = SkinSurface(sections["head"])
     base, ranges = concat([body, sections.pop("head")])
+    base = smooth_limb_blend(base, joints, c.bind_pos_cm, skin_cfg)
     c.mesh("body", "base", base, {"body_skin": ranges[0], "head_skin": ranges[1]}, base["ji"], base["jw"])
     # eyes by side: the subject's left is +X
     eyes = sorted((s for s in ("eyeLeft", "eyeRight")), key=lambda s: -sections[s]["points"][:, 0].mean())
@@ -700,7 +824,7 @@ def compose(raw: Path, hid: str, human_dir: Path, hair_rgb=(0.10, 0.07, 0.05), e
         mat = {"teeth": "teeth", "eyelashes": "eyelashes", "cartilage": "head_skin"}[sec]
         c.mesh(sec, sec, d, mat, d["ji"], d["jw"])
 
-    items = compose_outfits(c, raw, report, joints, hid, garment_colors, garment_detail)
+    items = compose_outfits(c, raw, report, joints, hid, garment_colors, garment_detail, skin_cfg)
     grooms = compose_grooms(c, raw, report, hair_rgb, eyebrow_rgb, skin)
 
     # footwear lift (as mpfb-humans): raise the human so the lowest garment point (shoe sole) is on the floor
@@ -711,4 +835,4 @@ def compose(raw: Path, hid: str, human_dir: Path, hair_rgb=(0.10, 0.07, 0.05), e
     pts = base["points"] * CM
     return {"usd": str(c.usd_path), "skeleton_prim": str(c.skel_path), "joints": joints, "parts": c.parts,
             "clothing_items": items, "grooms": grooms, "footwear_lift_m": lift_m,
-            "stature_m": float(pts[:, 2].max() - pts[:, 2].min()), "report": report}
+            "stature_m": float(pts[:, 2].max() - pts[:, 2].min()), "report": report, "base_points_m": pts}

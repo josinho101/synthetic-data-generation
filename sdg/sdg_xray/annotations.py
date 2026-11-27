@@ -8,6 +8,7 @@ Points (configs/annotations.yaml) follow the animated body. Every landmark has a
                taken as the nearest vertex of the body mesh and moved with that vertex's own skin weights
                (linear-blend skinning, as the renderer does), so it stays exactly on the rendered skin
   mesh_centre  sphere-fit centre of a skinned mesh (eye_L = eyeball centre), moved with the mesh's skin weights
+  joint        the joint's own centre (its bind origin), rigid to it (e.g. a MetaHuman upperarm_l = shoulder centre)
 
 build_points() runs on the host and stores each point as influences [(joint, weight, offset in the joint's bind
 frame)], in skeleton space (the SkelRoot's own transform, e.g. the footwear lift, is applied by the animated root,
@@ -19,7 +20,7 @@ All matrices are Gf row-vector matrices (p_world = p_local * M), as in UsdSkel a
 from .config import ConfigError
 
 GROUPS = ("vertebrae", "hip", "shoulder", "eye", "ear")
-SOURCES = ("bone", "skin", "mesh_centre")
+SOURCES = ("bone", "skin", "mesh_centre", "joint")
 SIDE_LABEL = {"left": "L", "right": "R"}
 LABEL = {"hip": "Hip", "shoulder": "Sho", "eye": "Eye", "ear": "Ear"}
 SKIN_MATCH_M = 0.002          # a skin landmark must lie this close to a vertex of the body mesh
@@ -51,9 +52,13 @@ def validate_annotations(ann: dict) -> list:
                 errors.append(f"{where}: source skin needs point (a landmark of <id>.json)")
             elif source == "mesh_centre" and not spec.get("mesh"):
                 errors.append(f"{where}: source mesh_centre needs mesh (e.g. eye_L)")
+            elif source == "joint" and not spec.get("joint"):
+                errors.append(f"{where}: source joint needs joint")
     overlay = ann.get("overlay") or {}
-    known = {"enabled", "marker_radius_px", "font_size_px", "label_vertebrae", "frame_number", "colors"}
+    known = {"enabled", "output", "marker_radius_px", "font_size_px", "label_vertebrae", "frame_number", "colors"}
     errors += [f"annotations.overlay.{k}: unknown key" for k in overlay if k not in known]
+    if overlay.get("output", "separate") not in ("separate", "rgb"):
+        errors.append("annotations.overlay.output must be separate (<CAMERA>/Annotated/, clean RGB) or rgb")
     for key in ("marker_radius_px", "font_size_px"):
         if not isinstance(overlay.get(key, 1), (int, float)) or overlay.get(key, 1) <= 0:
             errors.append(f"annotations.overlay.{key} must be a number > 0")
@@ -117,6 +122,11 @@ class Rig:
     def point(self, group: str, name: str, label: str, spec: dict) -> dict:
         from pxr import Gf
         usd_path, source = self.usd_path, spec.get("source", "bone")
+        if source == "joint":
+            if spec["joint"] not in self.bind:
+                raise ConfigError(f"{usd_path}: joint {spec['joint']} not in the skeleton")
+            return _point(group, name, label, [(spec["joint"], 1.0)], self.bind[spec["joint"]].ExtractTranslation(),
+                          self.bind)
         if source == "bone":
             if spec["point"] not in self.anatomy:
                 raise ConfigError(f"{usd_path}: anatomy.points_m.{spec['point']} missing in the human's metadata")
