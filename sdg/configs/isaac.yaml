@@ -13,6 +13,21 @@ fps: 30
 # driven by the behavior agent. auto: baked when available | skinned: always the agent | baked: required
 human_mode: auto
 baked_crossfade_s: 0.3                         # linear crossfade between baked clips (s)
+baked_turn_min_deg: 12.0                       # turns at least this large play a baked stepping turn (turn_* clips)
+baked_walk_turn_rate_dps: 110                  # baked walk: the body turns at most this fast (about the standing foot)
+# Baked humans: keep the body out of the room's objects (sdg_xray/collision.py). Every solid room part gets a collision
+# shape; walks keep room for the whole body; arms turn away from what they would touch; PhysX checks the played visit.
+collision:
+  enabled: true
+  route_margin_m: 0.08                         # free space beside the walking body
+  arm_margin_m: 0.015                          # free space kept by hands and arms
+  debug_file: null                             # write the rehearsed visit (pickle) to this file
+# Baked humans: small natural behaviour, random but the same for the same SD number and human. Gestures play only in waits
+# long enough for them, so they do not change the timing; none while the arms are in an X-ray pose.
+behavior:
+  blink: {enabled: true, interval_s: [2.0, 6.0], close_s: 0.1, shut_s: 0.04, open_s: 0.2, double_share: 0.12}
+  gaze: {enabled: true, interval_s: [1.2, 3.5], range: 0.35}      # range: share of the baked look_* shapes
+  gestures: {enabled: true, probability: 0.8}                     # glance_left / _right, weight_shift, nod
 debug_hands: false                             # print each wrist's offset from the pose anchor vs the pose clip (tuning poses.yaml)
 debug_capture_dir: null                        # folder: PNG snapshots of the patient at each pose (debugging)
 debug_capture_every_step: false                # with debug_capture_dir: also capture after every step

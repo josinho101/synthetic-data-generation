@@ -132,6 +132,11 @@ def validate(cfg: dict) -> list:
     from .annotations import validate_annotations
     from .coco import validate_coco
     errors += validate_annotations(cfg["annotations"])
+    afps, cfps = cfg["annotations"].get("fps"), (cfg.get("capture") or {}).get("fps", 30)
+    if afps is not None and (not isinstance(afps, (int, float)) or isinstance(afps, bool) or afps <= 0 or
+                             not isinstance(cfps, (int, float)) or afps > cfps or
+                             abs(cfps / afps - round(cfps / afps)) > 1e-6):
+        errors.append(f"annotations.fps must divide capture.fps ({cfps}), or be null for every captured frame")
     errors += validate_coco(cfg["annotations"].get("coco") or {})
     return errors
 

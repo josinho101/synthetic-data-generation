@@ -30,6 +30,10 @@ cameras:
 groups:
   side: {LEFT: 0.5, RIGHT: 0.5}
 
+# Fixed camera sets instead: the 1st SD records the 1st set, the 2nd SD the 2nd, then again from the start. Replaces
+# `enabled` and the groups above. e.g. [[FAR_LEFT, LEFT], [FAR_RIGHT, RIGHT]]
+camera_sets: null
+
 streams:
   rgb: true
   depth: true

@@ -67,6 +67,14 @@ def validate_capture(cfg: dict, sim_fps: float = 30.0) -> list:
             errors.append(f"capture.groups.{g}: {sorted(unknown)} are not cameras of group {g}")
         if any(float(v) < 0 for v in shares.values()) or sum(float(v) for v in shares.values()) <= 0:
             errors.append(f"capture.groups.{g}: shares must be >= 0 with a positive sum")
+    sets = cfg.get("camera_sets")
+    if sets is not None:
+        if not (isinstance(sets, list) and sets and all(isinstance(s, list) and s for s in sets)):
+            errors.append("capture.camera_sets must be a list of camera lists, e.g. [[FAR_LEFT, LEFT], [FAR_RIGHT, RIGHT]]")
+        else:
+            unknown = sorted({str(n) for s in sets for n in s if n not in cams})
+            if unknown:
+                errors.append(f"capture.camera_sets: {', '.join(unknown)} not in capture.cameras")
     if "every_n_frames" in cfg:
         errors.append("capture.every_n_frames was replaced by capture.fps (images per second, e.g. 2)")
     fps = cfg.get("fps", 30)
@@ -81,6 +89,13 @@ def validate_capture(cfg: dict, sim_fps: float = 30.0) -> list:
             and 0 <= rng[0] < rng[1]):
         errors.append("capture.depth_preview_range_m must be [near, far] in metres with 0 <= near < far")
     return errors
+
+
+def cameras_of_set(cfg: dict, number: int) -> list:
+    """[{name, camera | rig}] of the SD with this index in the run, from capture.camera_sets."""
+    sets = cfg["camera_sets"]
+    return [{k: v for k, v in dict(cfg["cameras"][name], name=name).items() if k != "enabled"}
+            for name in sets[number % len(sets)]]
 
 
 def cameras_for_sd(cfg: dict, group_pick: dict) -> list:

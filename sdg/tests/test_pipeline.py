@@ -663,3 +663,18 @@ def test_overlay_output_option():
     for out in ("separate", "rgb"):
         assert not [e for e in an.validate_annotations({"overlay": {"output": out}}) if "output" in e]
     assert any("output" in e for e in an.validate_annotations({"overlay": {"output": "both"}}))
+
+
+def test_camera_sets_give_each_sd_its_cameras():
+    from sdg_xray.capture import cameras_of_set, validate_capture
+    cfg = load_config(CONFIG_DIR, {"capture.camera_sets": [["FAR_LEFT", "LEFT"], ["FAR_RIGHT", "RIGHT"]]})["capture"]
+    names = [[c["name"] for c in cameras_of_set(cfg, i)] for i in range(3)]
+    assert names == [["FAR_LEFT", "LEFT"], ["FAR_RIGHT", "RIGHT"], ["FAR_LEFT", "LEFT"]]
+    assert all("enabled" not in c for c in cameras_of_set(cfg, 0))
+    assert any("NOPE" in e for e in validate_capture(dict(cfg, camera_sets=[["NOPE"]])))
+
+
+def test_annotation_rate_must_divide_the_capture_rate():
+    assert load_config(CONFIG_DIR, {"capture.fps": 30, "annotations.fps": 1})["annotations"]["fps"] == 1
+    with pytest.raises(ConfigError, match="annotations.fps"):
+        load_config(CONFIG_DIR, {"capture.fps": 2, "annotations.fps": 30})

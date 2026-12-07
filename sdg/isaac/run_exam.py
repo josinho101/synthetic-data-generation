@@ -24,6 +24,7 @@ import json
 import shutil
 import tempfile
 import math
+import os
 import sys
 import time
 import traceback
@@ -192,6 +193,7 @@ def build_stage(visit: dict):
     say(f"  stage: detector and tube at {info.get('detector_height_m')} m (patient T7)")
     if human.get("baked"):             # Unreal-baked clip library: no motion library, agent or retarget
         holder = add_baked_patient(stage, human, visit["steps"][0])
+        say(f"  stage: collision shapes added to {add_room_colliders(stage)} more room parts")
         add_navmesh(stage)
         add_fov_light(stage)
         add_outside_light(stage, visit["steps"][0])
@@ -820,13 +822,59 @@ def add_baked_patient(stage, human: dict, spawn: dict) -> Sdf.Path:
     return holder.GetPath()
 
 
+def add_room_colliders(stage) -> int:
+    """Collision shape (convex hull) for every solid room mesh that has none (camera mounts, gowns, trims, ...). Floor
+    markings stay without: they are paint. -> meshes added."""
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+    added = 0
+    for prim in Usd.PrimRange(stage.GetPrimAtPath("/World/Room")):
+        if not prim.IsA(UsdGeom.Mesh) or prim.HasAPI(UsdPhysics.CollisionAPI) or "/Markers/" in str(prim.GetPath()):
+            continue
+        if cache.ComputeWorldBound(prim).ComputeAlignedRange().GetMax()[2] < 0.01:
+            continue
+        UsdPhysics.CollisionAPI.Apply(prim)
+        UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("convexHull")
+        added += 1
+    return added
+
+
+def room_collision(stage):
+    """The room's colliders as convex pieces in world space (sdg_xray/collision.py); floors are left out (the feet stand on
+    them)."""
+    from sdg_xray.collision import Convex, Room
+    xf = UsdGeom.XformCache()
+    pieces = []
+    for prim in Usd.PrimRange(stage.GetPrimAtPath("/World/Room")):
+        if not prim.IsA(UsdGeom.Mesh) or not prim.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        pts = np.asarray(UsdGeom.Mesh(prim).GetPointsAttr().Get(), float)
+        m = np.array(xf.GetLocalToWorldTransform(prim))
+        pts = pts @ m[:3, :3] + m[3, :3]
+        if pts[:, 2].max() < 0.025:
+            continue
+        pieces.append(Convex(str(prim.GetPath())[len("/World/Room/"):], pts))
+    return Room(pieces)
+
+
+def walk_groups(steps) -> list:
+    """The steps as lists: walks that follow each other without a stop are one group, every other step its own."""
+    groups = []
+    for step in steps:
+        if step["op"] == "walk" and groups and groups[-1][0]["op"] == "walk":
+            groups[-1].append(step)
+        else:
+            groups.append([step])
+    return groups
+
+
 class BakedPatient:
     """The exam steps of Patient, played from an Unreal-baked clip library: the body is moved as a whole (holder
     translate + yaw along the NavMesh path, turns in place), the clip and time in it are chosen per frame and the
-    meshes are written before each rendered frame; switches between clips crossfade."""
+    meshes are written before each rendered frame; switches between clips crossfade. Walks are planned in whole steps
+    (baked_motion.WalkPlan); blinking, gaze and gestures come from baked_motion.Behavior."""
 
-    def __init__(self, stage, holder: Sdf.Path, human: dict):
-        from sdg_xray.baked_motion import ClipLibrary
+    def __init__(self, stage, holder: Sdf.Path, human: dict, seed: str = ""):
+        from sdg_xray.baked_motion import ClipLibrary, FaceLayer, walk_loop_speed
         self.stage, self.human = stage, human
         baked = human["baked"]
         self.lib = ClipLibrary(dict(np.load(baked["motion"])))
@@ -854,34 +902,206 @@ class BakedPatient:
         self.clip, self.t = "idle", 0.0
         self.prev, self.since = None, 1e9                          # (clip, t) faded out, time since the switch
         self.fade_s = float(ISAAC.get("baked_crossfade_s", 0.3))
-        self.walk_speed = float(SEQ.get("walk_speed_mps") or baked.get("walk_speed_mps") or 1.0)
-        self.clip_walk_speed = float(baked.get("walk_speed_mps") or 1.4)
+        self.mix = None                                            # (clip, weight) blended in at the same time
+        self.walk_speed = float(SEQ.get("walk_speed_mps") or 0.9)
+        self.steps_walk = "walk_start_long" in self.lib.clips      # else: one walk cycle, moved along the path
+        self.clip_walk_speed = None if self.steps_walk else walk_loop_speed(self.lib)
+        self.gestures = {n: self.lib.length_s(n) for n, c in self.lib.clips.items() if c.get("gesture")}
+        self.seed = seed or human["id"]
+        self.face = FaceLayer(self.lib.data, self.lib) if "face_names" in self.lib.data else None
+        self.rehearsal = None
+        self.room, self.clearance, self.routes, self.turned = None, None, {}, None
+        self._load_skin(stage, holder)
+        self.reset()
+        self.head_index = self.lib.joint_names("mh").index("head")
         self.joints_now = {}
         self.apply()
         say(f"  baked patient ready: {len(self.meshes)} meshes, {len(self.rigid)} rigid parts, "
             f"{self.lib.basis.shape[0]} motion components, walk {self.walk_speed:.2f} m/s "
-            f"(clip {self.clip_walk_speed:.2f} m/s)")
+            + ("in planned steps" if self.steps_walk else f"(one cycle, {self.clip_walk_speed:.2f} m/s)")
+            + f", face shapes {len(self.face.names) if self.face else 0}, gestures {len(self.gestures)}")
 
     # ------------------------------------------------------------- state
-    def play(self, clip: str, t: float = 0.0):
-        if clip != self.clip:
-            self.prev, self.since = (self.clip, self.t), 0.0
-            self.clip = clip
+    def reset(self):
+        from sdg_xray.baked_motion import Behavior
+        self.clip, self.t, self.mix = "idle", 0.0, None
+        self.prev, self.since = None, 1e9
+        self.behavior = Behavior(ISAAC.get("behavior") or {}, self.seed)
+        self.look, self.lead = {"blink": 0.0, "left": 0.0, "up": 0.0}, 0.0
+        self.count = 0                                             # frames played (index into the rehearsal)
+
+    def _load_skin(self, stage, holder):
+        """Skin weights of the arms (from the human's own file: the bindings on this stage are removed) and each mesh's
+        place in the human, for moving the arms away from objects."""
+        from sdg_xray.collision import ArmSkin
+        src = Usd.Stage.Open(self.human["usd"])
+        root = str(src.GetDefaultPrim().GetPath())
+        skel = next(p for p in src.Traverse() if p.IsA(UsdSkel.Skeleton))
+        names = [str(j) for j in UsdSkel.Skeleton(skel).GetJointsAttr().Get()]
+        inv = np.linalg.inv(np.array(UsdGeom.Xformable(stage.GetPrimAtPath(holder)).ComputeLocalToWorldTransform(0)))
+        idx, wts, self.place = [], [], []
+        for path in self.lib.mesh_paths:
+            prim, vis = src.GetPrimAtPath(root + path), self.lib.vis[path]
+            api = UsdSkel.BindingAPI(prim)
+            own = api.GetJointsAttr().Get()
+            remap = np.array([names.index(str(j)) for j in own]) if own else None
+            size = api.GetJointIndicesPrimvar().GetElementSize()
+            i = np.asarray(api.GetJointIndicesPrimvar().Get()).reshape(-1, size)
+            w = np.asarray(api.GetJointWeightsPrimvar().Get(), float).reshape(-1, size)
+            i, w = (np.repeat(a, 1 + vis.max(), 0) if len(a) == 1 else a for a in (i, w))
+            i = remap[i] if remap is not None else i
+            pad = 8 - size
+            idx.append(np.pad(i[vis], ((0, 0), (0, pad))))
+            wts.append(np.pad(w[vis], ((0, 0), (0, pad))))
+            world = np.array(UsdGeom.Xformable(stage.GetPrimAtPath(f"{holder}{path}")).ComputeLocalToWorldTransform(0))
+            self.place.append(world @ inv)                         # mesh-local -> human (row vectors)
+        self.skin = ArmSkin(names, np.concatenate(idx), np.concatenate(wts))
+
+    def to_human(self, flat, back=False):
+        """Visible points [V, 3] from mesh-local to human space (or back)."""
+        out = np.empty((flat.size // 3, 3))
+        for path, m in zip(self.lib.mesh_paths, self.place):
+            sl = self.lib.vis_slices[path]
+            k = slice(sl.start // 3, sl.stop // 3)
+            m = np.linalg.inv(m) if back else m
+            out[k] = flat.reshape(-1, 3)[k] @ m[:3, :3] + m[3, :3]
+        return out
+
+    def prepare(self, steps):
+        """Keep the patient out of the room's objects (sdg_xray/collision.py): routes with room for the whole body, then the
+        rehearsed visit with the arms turned away from what they would touch. -> ContactMonitor (PhysX) or None."""
+        cfg = ISAAC.get("collision") or {}
+        if not cfg.get("enabled", True):
+            return None
+        from sdg_xray import collision
+        self.room = room_collision(self.stage)
+        if self.steps_walk:
+            c = self.lib.clips["walk_loop_long"]
+            gait = [self.to_human(self.lib.points(self.lib.coefficients(float(c["start"] + k)))) for k in range(0, c["frames"], 3)]
+            self.clearance = collision.Clearance(self.room, collision.body_envelope(np.array(gait)),
+                                                 float(cfg.get("route_margin_m", 0.08)))
+        frames = self.rehearse(steps)
+        self.turned = self._solve_arms(frames, float(cfg.get("arm_margin_m", 0.015)))
+        if cfg.get("debug_file"):                                 # the rehearsed visit, to measure contacts offline
+            import pickle
+            with open(cfg["debug_file"], "wb") as f:
+                pickle.dump({"frames": frames, "turned": self.turned, "pieces": [(q.name, q.points) for q in self.room.pieces],
+                             "steps": steps}, f)
+        big = {s: np.degrees(np.abs(th).max()) for s, th in self.turned.items()}
+        say(f"  collision: {len(self.room.pieces)} room parts; {len(frames)} frames rehearsed; arms moved away in "
+            f"{int(np.any([np.abs(t).max(1) > 2e-3 for t in self.turned.values()], axis=0).sum())} frames "
+            f"(up to {max(big.values()):.0f} deg)")
+        return ContactMonitor(self.stage, self)
+
+    def _tracks(self, frames):
+        """MetaHuman joint matrices [F, J, 4, 4] and the placement (R [F, 3, 3], t [F, 3]) of rehearsed frames."""
+        mh = np.array([sum(q * self.lib.joints("mh", c) for c, q in f["layers"]) for f in frames])
+        a = np.radians([f["yaw"] + 90.0 for f in frames])
+        R = np.zeros((len(frames), 3, 3))
+        R[:, 0, 0] = R[:, 1, 1] = np.cos(a)
+        R[:, 1, 0], R[:, 0, 1], R[:, 2, 2] = np.sin(a), -np.sin(a), 1.0
+        return mh, (R, np.array([f["pos"] for f in frames], float))
+
+    def _solve_arms(self, frames, margin):
+        from sdg_xray.collision import solve_arm
+        mh, place = self._tracks(frames)
+        at = lambda n: mh[:, self.lib.joint_names("mh").index(n), :3, 3]     # noqa: E731
+        coef = np.array([sum(q * self.lib.coefficients(c) for c, q in f["layers"]) for f in frames], np.float32)
+        head = at("head")
+        up = head - at("neck_01")
+        up /= np.linalg.norm(up, axis=1, keepdims=True)
+        body = [(at("pelvis"), at("spine_05"), 0.11), (head + 0.02 * up, head + 0.10 * up, 0.085)] + \
+            [(at(f"thigh_{s}"), at(f"calf_{s}"), 0.07) for s in "lr"]
+        rest = self.to_human(self.lib.mean)
+        mesh_of = np.concatenate([np.full(len(self.lib.vis[p]), k) for k, p in enumerate(self.lib.mesh_paths)])
+        out = {}
+        for s in "lr":
+            wu, wf = self.skin.weight[s, "upper"], self.skin.weight[s, "fore"]
+            cand = np.flatnonzero(wu + wf > 0.6)
+            pick = [int(cand[0])]                                  # evenly spread over the arm (farthest points)
+            d = np.linalg.norm(rest[cand] - rest[pick[0]], axis=1)
+            for _ in range(219):
+                pick.append(int(cand[d.argmax()]))
+                d = np.minimum(d, np.linalg.norm(rest[cand] - rest[pick[-1]], axis=1))
+            pick = np.array(pick)
+            basis = self.lib.basis.reshape(self.lib.basis.shape[0], -1, 3)[:, pick]
+            x = self.lib.mean.reshape(-1, 3)[pick] + np.einsum("fk,kni->fni", coef, basis)
+            m = np.array(self.place)[mesh_of[pick]]
+            x = np.einsum("fni,nij->fnj", x, m[:, :3, :3]) + m[:, 3, :3]
+            joints = np.stack([at(f"{j}_{s}") for j in ("upperarm", "lowerarm", "hand")], 1)
+            out[s] = solve_arm(self.room, x, wu[pick], wf[pick], joints, body, place, margin)
+        return out
+
+    def _turn_arms(self, flat):
+        """The arm corrections of the current frame on the decoded points and on the joint tracks."""
+        from sdg_xray.collision import arm_part, arm_transforms, bend_axis
+        k = min(self.count, len(self.turned["l"]) - 1)
+        active = [s for s in "lr" if np.abs(self.turned[s][k]).max() > 1e-4]
+        if not active:
+            return flat
+        names = self.lib.joint_names("mh")
+        pts = self.to_human(flat)
+        for s in active:
+            sh, el, wr = (self.joints_now["mh"][names.index(f"{j}_{s}"), :3, 3].copy() for j in ("upperarm", "lowerarm", "hand"))
+            upper, fore = arm_transforms(self.turned[s][k], sh, el, wr, bend_axis(sh, el, wr))
+            self.skin.move(pts, s, upper, fore)
+            for which in ("za", "mh"):
+                for i, n in enumerate(self.lib.joint_names(which)):
+                    part = arm_part(n)
+                    if part and part[0] == s:
+                        self.joints_now[which][i] = (upper if part[1] == "upper" else fore) @ self.joints_now[which][i]
+        return self.to_human(pts, back=True).astype(np.float32).ravel()
+
+    def layers(self):
+        """[(time code, weight)] of the current pose (two clips while walking)."""
+        if self.mix is None:
+            return [(self.lib.frame_code(self.clip, self.t), 1.0)]
+        other, w = self.mix
+        return [(self.lib.frame_code(self.clip, self.t), 1.0 - w), (self.lib.frame_code(other, self.t), w)]
+
+    def play(self, clip: str, t: float = 0.0, fade: bool = True):
+        if clip != self.clip or self.mix:
+            self.prev, self.since = (self.layers(), 0.0) if fade else (None, 1e9)
+            self.clip, self.mix = clip, None
         self.t = t
+
+    def blend_layers(self):
+        """[(time code, weight)] incl. the clip that is fading out."""
+        from sdg_xray.baked_motion import crossfade_weight
+        w = crossfade_weight(self.since, self.fade_s) if self.prev else 1.0
+        layers = [(code, w * q) for code, q in self.layers()]
+        if self.prev and w < 1.0:                                 # crossfade = blend of the decoded quantities
+            layers += [(code, (1 - w) * q) for code, q in self.prev]
+        return layers
+
+    def rehearse(self, steps) -> list:
+        """The visit's frames without rendering them: [{layers, pos, yaw, clip}]. The behaviour is random but seeded, so
+        the visit played afterwards has the same frames."""
+        keep = (self.pos, self.yaw)
+        self.rehearsal = []
+        for group in walk_groups(steps):
+            getattr(self, {"fov": "_no_frames"}.get(group[0]["op"], group[0]["op"]))(
+                *((group[0], group[1:]) if group[0]["op"] == "walk" else (group[0],)))
+        frames, self.rehearsal = self.rehearsal, None
+        self.pos, self.yaw = keep
+        self.reset()
+        return frames
+
+    def _no_frames(self, step):
+        pass
 
     def apply(self):
         """Write the meshes, the rigid parts and the holder transform for the current state; update joint tracks."""
-        from sdg_xray.baked_motion import crossfade_weight
-        code = self.lib.frame_code(self.clip, self.t)
-        w = crossfade_weight(self.since, self.fade_s) if self.prev else 1.0
-        code0 = self.lib.frame_code(*self.prev) if self.prev and w < 1.0 else None
-        coef = self.lib.coefficients(code)
-        rigid = self.lib.rigid(code) if self.rigid else None
-        if code0 is not None:                                     # crossfade = blend of the decoded quantities
-            coef = w * coef + (1 - w) * self.lib.coefficients(code0)
-            if rigid is not None:
-                rigid = w * rigid + (1 - w) * self.lib.rigid(code0)
+        layers = self.blend_layers()
+        blend = lambda get: sum(q * get(code) for code, q in layers)     # noqa: E731
+        coef = blend(self.lib.coefficients)
+        rigid = blend(self.lib.rigid) if self.rigid else None
+        self.joints_now = {which: blend(lambda code, k=which: self.lib.joints(k, code)) for which in ("za", "mh")}
         flat = self.lib.points(coef)
+        if self.turned is not None:
+            flat = self._turn_arms(flat)
+        if self.face:
+            self.face.add(flat, self.look, self.joints_now["mh"][self.head_index])
         with Sdf.ChangeBlock():
             for attr, rest, vis, sl in self.meshes:
                 pts = rest.copy()
@@ -891,20 +1111,19 @@ class BakedPatient:
                 op.Set(Gf.Matrix4d(*[float(v) for v in rigid[k].ravel()]))
             self.op_t.Set(self.pos)
             self.op_r.Set(self.yaw + 90.0)
-        tracks = {}
-        for which in ("za", "mh"):
-            m = self.lib.joints(which, code)
-            if code0 is not None:
-                m = w * m + (1 - w) * self.lib.joints(which, code0)
-            tracks[which] = m
-        self.joints_now = tracks
 
     def frame(self, dt: float):
-        """Advance the crossfade clock, write the state, render one frame."""
+        """Advance the crossfade clock, the eyes and lids, write the state, render one frame."""
         self.since += dt
         if self.prev and self.since >= self.fade_s:
             self.prev = None
+        self.look = self.behavior.step(dt, self.lead, still="phases_s" in self.lib.clips[self.clip])
+        if self.rehearsal is not None:
+            self.rehearsal.append({"layers": self.blend_layers(), "pos": [self.pos[0], self.pos[1], self.pos[2]],
+                                   "yaw": self.yaw, "clip": self.clip})
+            return
         self.apply()
+        self.count += 1
         tick()
 
     def root_matrix(self) -> np.ndarray:
@@ -932,44 +1151,144 @@ class BakedPatient:
             self.t += 1.0 / FPS
             self.frame(1.0 / FPS)
 
-    def idle(self, step):
-        """Idle (looping) or, with keep_arms, stay in the current arm pose; an idle facing is turned to on the way."""
-        from sdg_xray.baked_motion import approach_yaw, yaw_of
-        dt = 1.0 / FPS
-        holding = step.get("keep_arms") and self.clip not in ("idle", "walk_loop")
-        if not holding and self.clip != "idle":
+    def stand(self, seconds: float, kinds=()):
+        """Stand for `seconds`, with one gesture (of `kinds`) when it fits."""
+        dt, n = 1.0 / FPS, int(round(seconds * FPS))
+        if self.clip != "idle":
             self.play("idle", 0.0)
-        target = yaw_of(step["facing"]) if step.get("facing") else None
-        for _ in range(max(1, int(round(step["duration"] * FPS)))):
-            if holding:                                           # keep within the pose's hold phase
-                h0, h1 = self.lib.phase(self.clip, "hold")
-                self.t = min(self.t + dt, h1 - 1e-3)
-            else:
-                self.t += dt
-            if target is not None:
-                self.yaw = approach_yaw(self.yaw, target, 90.0 * dt)
+        name = self.behavior.gesture(self.gestures, n * dt - 0.1, kinds)
+        if name:
+            length = self.gestures[name]
+            m = int(round(length * FPS))
+            self.lead = {"glance_left": 1.0, "glance_right": -1.0}.get(name, 0.0)
+            self.behavior.blink_now(0.5 if self.lead else 0.0)
+            self.play(name, 0.0)
+            for k in range(1, m + 1):
+                self.t = min(k * dt, length)
+                if k > 0.55 * m:                                  # the eyes come back first
+                    self.lead = 0.0
+                self.frame(dt)
+            self.lead = 0.0
+            self.play("idle", length)                             # the gesture ran on the stand's own keys
+            n -= m
+        for _ in range(max(0, n)):
+            self.t += dt
             self.frame(dt)
 
-    def walk(self, step):
-        """NavMesh shortest path through the waypoints; the walk clip at the exam's walk speed (playback scaled),
-        heading towards a point 0.35 m ahead, limited to 180 deg/s."""
-        from sdg_xray.baked_motion import PathFollower
+    def idle(self, step):
+        """Stand (with a gesture now and then) or, with keep_arms, stay in the current arm pose. An idle facing is
+        turned to first, within the step's duration."""
+        from sdg_xray.baked_motion import yaw_of
+        dt, n = 1.0 / FPS, max(1, int(round(step["duration"] * FPS)))
+        if step.get("keep_arms") and "phases_s" in self.lib.clips[self.clip]:
+            h0, h1 = self.lib.phase(self.clip, "hold")             # keep within the pose's hold phase
+            for _ in range(n):
+                self.t = min(self.t + dt, h1 - 1e-3)
+                self.frame(dt)
+            return
+        if step.get("facing"):
+            delta = (yaw_of(step["facing"]) - self.yaw + 180.0) % 360.0 - 180.0
+            if abs(delta) > 1.0:
+                n -= self._turn_by(delta, n)
+        self.stand(n * dt, ("glance_left", "glance_right", "weight_shift"))
+
+    def _nav_points(self, legs):
+        """NavMesh shortest path through the waypoints of the walk steps."""
         mesh = navmesh.get_navmesh()
         pts = [Gf.Vec3d(self.pos)]
-        for k, point in enumerate(step["waypoints"]):
-            pa, _ = mesh.query_closest_point(target=f3(pts[-1]))
-            pb, _ = mesh.query_closest_point(target=f3(point))
-            path = mesh.query_shortest_path(start_pos=pa, end_pos=pb) if pa is not None and pb is not None else None
-            seq = path.get_points() if path is not None and hasattr(path, "get_points") else path
-            if not seq:
-                raise ExamError(f"walk to {step['target']}: no NavMesh path to point {k + 1} at {self._where()}")
-            pts += [v3(q) if not isinstance(q, Gf.Vec3d) else q for q in seq]
-        follower = PathFollower([(p[0], p[1]) for p in pts], self.walk_speed, start_yaw=self.yaw)
+        for leg in legs:
+            for k, point in enumerate(leg["waypoints"]):
+                pa, _ = mesh.query_closest_point(target=f3(pts[-1]))
+                pb, _ = mesh.query_closest_point(target=f3(point))
+                path = mesh.query_shortest_path(start_pos=pa, end_pos=pb) if pa is not None and pb is not None else None
+                seq = path.get_points() if path is not None and hasattr(path, "get_points") else path
+                if not seq:
+                    raise ExamError(f"walk to {leg['target']}: no NavMesh path to point {k + 1} at {self._where()}")
+                # the waypoint itself instead of its nearest NavMesh point (no side step at the end)
+                pts += [v3(q) if not isinstance(q, Gf.Vec3d) else q for q in list(seq)[1:-1]] + [Gf.Vec3d(*point)]
+        return pts
+
+    def _route(self, legs):
+        """Dense floor path of a walk: with room for the whole body (collision.plan_route), or, with collision off or no
+        such way, the NavMesh path with rounded corners."""
+        from sdg_xray.baked_motion import smooth_path
+        from sdg_xray.collision import plan_route
+        key = ("path", legs[0]["index"])
+        if key in self.routes:
+            return self.routes[key]
+        path = None
+        if self.clearance is not None:
+            path = plan_route([(self.pos[0], self.pos[1])] + [w for leg in legs for w in leg["waypoints"]], self.clearance)
+            if path is None:
+                say(f"    walk to {legs[-1]['target']}: no way with room for the whole body, NavMesh path used")
+        if path is None:
+            pts, mesh = self._nav_points(legs), navmesh.get_navmesh()
+
+            def walkable(x, y):
+                if any(math.hypot(x - e[0], y - e[1]) < 0.3 for e in (pts[0], pts[-1])):
+                    return True                                   # the ends may lie just off the NavMesh
+                q, _ = mesh.query_closest_point(target=f3((x, y, 0.0)))
+                return q is not None and math.hypot(q.x - x, q.y - y) < 0.03
+            path = smooth_path([(p[0], p[1]) for p in pts], walkable)
+        self.routes[key] = path
+        return path
+
+    def walk(self, step, then=(), passed=None):
+        """Walk through the waypoints. then: walk steps that follow without a stop,
+        walked as one; passed(k) is called when the target of step k (0 = `step`) is passed."""
+        from sdg_xray.baked_motion import WalkPlan, yaw_of
+        legs = [step, *then]
+        marks = [leg["waypoints"][-1] for leg in legs]
+        if self.steps_walk:
+            path = self._route(legs)
+            ahead = path[min(len(path) - 1, 10)] - path[0]
+            delta = (yaw_of(ahead) - self.yaw + 180.0) % 360.0 - 180.0
+            clip = self._turn_clip(delta)
+            if clip:                                              # set off in another direction: step round first; the
+                self._play_turn(clip, 0.0)                         # rest of the angle is walked
+            key = ("plan", legs[0]["index"])
+            if key not in self.routes:                            # planned in the rehearsal, played as planned
+                self.routes[key] = WalkPlan(self.lib, path, self.yaw, self.walk_speed, 1.0 / FPS,
+                                            float(ISAAC.get("baked_walk_turn_rate_dps", 110.0)))
+                plan = self.routes[key]
+                say(f"    walk to {legs[-1]['target']}: {plan.length:.2f} m, {plan.steps} steps of {plan.step_length:.2f} m "
+                    f"({plan.residual * 100:.1f} cm corrected, {plan.off_path * 100:.0f} cm beside the path at most)")
+            plan = self.routes[key]
+            at = [float(plan.cum[np.linalg.norm(plan.path - np.array(m[:2]), axis=1).argmin()]) for m in marks[:-1]]
+            self._play_walk(plan, at, passed)
+        else:
+            self._walk_cycle([(p[0], p[1]) for p in self._nav_points(legs)])
+            for k in range(len(then)):
+                if passed:
+                    passed(k)
+        target = marks[-1]
+        dist = math.hypot(self.pos[0] - target[0], self.pos[1] - target[1])
+        if dist > float(SEQ.get("arrive_tolerance_m", 0.25)):
+            raise ExamError(f"walk to {legs[-1]['target']}: ended {dist:.2f} m from the target at {self._where()}")
+
+    def _play_walk(self, plan, at, passed):
+        first, z, k = True, self.pos[2], 0
+        for f in plan.frames:
+            if first:
+                self.play(f["clip"], f["t"])                       # fades the breathing / arms; the feet are the same
+                first = False
+            self.clip, self.mix, self.t = f["clip"], (f["mix"], f["weight"]), f["t"]
+            self.pos, self.yaw = Gf.Vec3d(f["x"], f["y"], z), f["yaw"]
+            self.frame(1.0 / FPS)
+            while k < len(at) and f["s"] >= at[k]:
+                if passed:
+                    passed(k)
+                k += 1
+        self.play("idle", 0.0, fade=False)                        # the stop ends on the stand's first key
+
+    def _walk_cycle(self, pts):
+        """Humans without step clips: the walk cycle along the path, played at the speed its feet really have."""
+        from sdg_xray.baked_motion import PathFollower
+        follower = PathFollower(pts, self.walk_speed, start_yaw=self.yaw)
         rate = self.walk_speed / self.clip_walk_speed
         self.play("walk_loop", 0.0)
         dt = 1.0 / FPS
-        limit = int((follower.length / max(self.walk_speed, 0.1) + 10.0) * FPS)
-        for _ in range(limit):
+        for _ in range(int((follower.length / max(self.walk_speed, 0.1) + 10.0) * FPS)):
             x, y, self.yaw = follower.step(dt)
             self.pos = Gf.Vec3d(x, y, self.pos[2])
             self.t += dt * rate
@@ -977,28 +1296,63 @@ class BakedPatient:
             if follower.done:
                 break
         self.play("idle", 0.0)
-        target = step["waypoints"][-1]
-        dist = math.hypot(self.pos[0] - target[0], self.pos[1] - target[1])
-        if dist > float(SEQ.get("arrive_tolerance_m", 0.25)):
-            raise ExamError(f"walk to {step['target']}: ended {dist:.2f} m from the target at {self._where()}")
 
-    def turn(self, step):
-        """Turn in place to the facing over the step's duration (smoothstep), on the idle clip, then settle."""
-        from sdg_xray.baked_motion import yaw_of
-        dt = 1.0 / FPS
+    def _turn_clip(self, delta: float):
+        """The baked stepping turn (mh-humans turn_<dir>_<deg>, measured turn_deg in USD) nearest to `delta` (deg)
+        in the same direction, or None (no turn clips, or a turn below isaac.baked_turn_min_deg)."""
+        if abs(delta) < float(ISAAC.get("baked_turn_min_deg", 20.0)):
+            return None
+        cands = [(name, float(c["turn_deg"])) for name, c in self.lib.clips.items()
+                 if c.get("turn_deg") is not None and float(c["turn_deg"]) * delta > 0]
+        return min(cands, key=lambda nc: abs(nc[1] - delta))[0] if cands else None
+
+    def _play_turn(self, clip: str, rest: float) -> int:
+        """Play a stepping turn from its start at its own speed; `rest` (deg) is added on the holder during the steps. At
+        the clip's end its turn moves onto the holder and the idle continues at the same stand time: the clip ends on
+        exactly that pose, so there is no crossfade. -> frames played."""
+        dt, start = 1.0 / FPS, self.yaw
+        turned = float(self.lib.clips[clip]["turn_deg"])
+        length = self.lib.length_s(clip)
+        self.behavior.blink_now(0.6 if abs(turned) >= 60 else 0.0)
+        self.play(clip, 0.0)
+        m = max(1, int(round(length * FPS)))
+        for k in range(1, m + 1):
+            x = k / m
+            self.t = length * x
+            self.yaw = start + rest * x * x * (3 - 2 * x)
+            self.lead = math.copysign(min(1.0, abs(turned) / 90.0), turned) if x < 0.5 else 0.0
+            self.frame(dt)
+        self.lead = 0.0
+        self.yaw = start + turned + rest
+        self.play("idle", length, fade=False)
+        return m
+
+    def _turn_by(self, delta: float, n: int) -> int:
+        """Turn by delta (deg): a stepping turn, or (small turns, no turn clips) the body on the idle, within n frames.
+        -> frames used."""
+        clip = self._turn_clip(delta)
+        if clip:
+            return self._play_turn(clip, delta - float(self.lib.clips[clip]["turn_deg"]))
         if self.clip != "idle":
             self.play("idle", 0.0)
-        start, target = self.yaw, yaw_of(step["facing"])
-        delta = (target - start + 180.0) % 360.0 - 180.0
-        n = max(1, int(round(step["duration"] * FPS)))
-        for k in range(1, n + 1):
-            x = k / n
+        start, dt = self.yaw, 1.0 / FPS
+        m = max(1, min(n, int(round(max(abs(delta) / 60.0, 0.3) * FPS))))
+        for k in range(1, m + 1):
+            x = k / m
             self.yaw = start + delta * x * x * (3 - 2 * x)
             self.t += dt
             self.frame(dt)
-        for _ in range(int(float(step.get("settle", 0.0)) * FPS)):
-            self.t += dt
-            self.frame(dt)
+        return m
+
+    def turn(self, step):
+        """Turn in place to the facing, stand for the rest of the step's duration, then settle. Before a projection the
+        patient may nod."""
+        from sdg_xray.baked_motion import yaw_of
+        delta = (yaw_of(step["facing"]) - self.yaw + 180.0) % 360.0 - 180.0
+        n = max(1, int(round(step["duration"] * FPS)))
+        used = self._turn_by(delta, n) if abs(delta) > 0.5 else 0
+        rest = max(0, n - used) + int(float(step.get("settle", 0.0)) * FPS)
+        self.stand(rest / FPS, ("nod",) if step.get("projection") else ())
 
     def arms(self, step):
         """Pose clip phases: "arms up" plays the up phase over the step's duration and stays at the start of the hold
@@ -1007,7 +1361,7 @@ class BakedPatient:
         n = max(1, int(round(step["duration"] * FPS)))
         if step["pose"] == "down":
             clip = self.clip
-            if clip in ("idle", "walk_loop"):
+            if "phases_s" not in self.lib.clips[clip]:
                 for _ in range(n):
                     self.t += dt
                     self.frame(dt)
@@ -1031,6 +1385,92 @@ class BakedPatient:
 
     def release_arms(self):
         pass
+
+
+class ContactMonitor:
+    """PhysX check of the played visit: the patient's limbs, torso and head as kinematic capsules that follow the joints;
+    after every frame PhysX reports which room colliders they overlap. The capsules are invisible and a
+    little thinner than the body. The hand is a straight capsule, so a contact of a frame or two there can be a near miss of
+    the bent fingers."""
+
+    PARTS = [("pelvis", "spine_05"), ("spine_05", "neck_01"), ("neck_01", "head")] + \
+        [(a.format(s), b and b.format(s)) for s in "lr" for a, b in (
+            ("upperarm_{}", "lowerarm_{}"), ("lowerarm_{}", "hand_{}"), ("hand_{}", None), ("thigh_{}", "calf_{}"),
+            ("calf_{}", "foot_{}"), ("foot_{}", "ball_{}"))]
+    RADIUS = {"pelvis": 0.11, "spine_05": 0.10, "neck_01": 0.05, "upperarm": 0.04, "lowerarm": 0.032, "hand": 0.025,
+              "thigh": 0.065, "calf": 0.045, "foot": 0.03}
+
+    def __init__(self, stage, patient):
+        import omni.physx
+        from pxr import PhysicsSchemaTools
+        self.stage, self.p, self.tools = stage, patient, PhysicsSchemaTools
+        self.query = omni.physx.get_physx_scene_query_interface()
+        self.root = f"{patient.holder.GetPath().GetParentPath()}/{patient.human['id']}_Colliders"
+        UsdGeom.Imageable(UsdGeom.Xform.Define(stage, self.root)).MakeInvisible()
+        if not any(p.IsA(UsdPhysics.Scene) for p in stage.Traverse()):
+            UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
+        self.names = patient.lib.joint_names("mh")
+        self.caps, self.hits, self.frames, self.failed = [], {}, 0, None
+        for a, b in self.PARTS:
+            cap = UsdGeom.Capsule.Define(stage, f"{self.root}/{a}")
+            cap.CreateAxisAttr("Z")
+            cap.CreateRadiusAttr(self.RADIUS[a if a in self.RADIUS else a[:-2]])
+            length = self._ends(a, b)                              # bone lengths do not change
+            cap.CreateHeightAttr(max(0.01, float(np.linalg.norm(length[1] - length[0]))))
+            op = UsdGeom.Xformable(cap).AddTransformOp()
+            UsdPhysics.CollisionAPI.Apply(cap.GetPrim())
+            UsdPhysics.RigidBodyAPI.Apply(cap.GetPrim()).CreateKinematicEnabledAttr(True)
+            self.caps.append((a, b, op, PhysicsSchemaTools.encodeSdfPath(cap.GetPath())))
+        self.place()
+
+    def _ends(self, a, b):
+        j = self.p.joints_now["mh"]
+        p = j[self.names.index(a), :3, 3]
+        if b:
+            return p, j[self.names.index(b), :3, 3]
+        s = a[-1]                                                  # hand: on from the wrist along the forearm
+        d = p - j[self.names.index(f"lowerarm_{s}"), :3, 3]
+        d = d / np.linalg.norm(d)
+        return p + 0.02 * d, p + 0.08 * d                        # the fingers bend away from this line
+
+    def place(self):
+        root = self.p.root_matrix()
+        with Sdf.ChangeBlock():
+            for a, b, op, _ in self.caps:
+                p, q = (root[:3, :3] @ v + root[:3, 3] for v in self._ends(a, b))
+                rot = Gf.Rotation(Gf.Vec3d(0, 0, 1), Gf.Vec3d(*[float(v) for v in q - p]))
+                op.Set(Gf.Matrix4d(rot, Gf.Vec3d(*[float(v) for v in 0.5 * (p + q)])))
+
+    def on_frame(self):
+        if self.failed:
+            return
+        try:
+            for a, _, _, (p0, p1) in self.caps:                   # poses of the last placement (PhysX has stepped)
+                found = []
+
+                def hit(h):
+                    found.append(str(h.rigid_body or h.collision))
+                    return True
+                self.query.overlap_shape(p0, p1, hit, False)
+                for path in found:
+                    if path.startswith("/World/Room/") and "/Floor" not in path:
+                        self.hits.setdefault((a, path[len("/World/Room/"):]), []).append(self.frames)
+            self.frames += 1
+            self.place()
+        except Exception as exc:  # noqa: BLE001  (a check must not stop the exam)
+            self.failed = f"{type(exc).__name__}: {exc}"
+
+    def report(self):
+        if self.failed:
+            say(f"  collision check (PhysX) not available: {self.failed}")
+            return
+        say(f"  collision check (PhysX): {self.frames} frames, "
+            + ("no contact" if not self.hits else f"{len({f for v in self.hits.values() for f in v})} frames with contact"))
+        for (part, what), fr in sorted(self.hits.items(), key=lambda kv: kv[1][0]):
+            say(f"    {part} - {what}: frames {fr[0]}-{fr[-1]} ({len(fr)})")
+
+    def close(self):
+        self.stage.RemovePrim(self.root)
 
 
 class BakedPoseReader:
@@ -1194,6 +1634,7 @@ class DataCapture:
         self.depth_preview = depth_on and cfg.get("depth_preview", True)
         self.preview_range = [float(v) for v in cfg.get("depth_preview_range_m", [0.3, 8.0])]
         ann = JOB.get("annotations") or {}
+        self.annotate_n = max(1, round(FPS / self.every_n / float(ann["fps"]))) if ann.get("fps") else 1    # every n-th image
         self.points = visit["human"].get("annotation_points") or []
         self.ndigits = int(ann.get("ndigits", 1))
         self.style = ann.get("overlay") or {}
@@ -1330,7 +1771,7 @@ class DataCapture:
         self.frame += 1                           # frames are numbered without gaps, identical for every camera
         name = f"{self.frame:06d}"
         values, overlays, coco_draw = None, {}, {}
-        if self.pose:
+        if self.pose and (self.frame - 1) % self.annotate_n == 0:
             joint_world = self.pose.read()
             positions = annotations.posed(self.points, joint_world)
             values = annotations.heights(self.points, positions, 0.0, self.ndigits)
@@ -1545,12 +1986,15 @@ def run_visit(visit: dict, number: int, total: int) -> None:
     set_viewport_camera(stage)
     timeline.play()
     tick(2)
-    patient = BakedPatient(stage, skelroot, human) if human.get("baked") else Patient(stage, skelroot, human)
+    patient = BakedPatient(stage, skelroot, human, f"{visit['sd']}/{human['id']}") if human.get("baked") else Patient(stage, skelroot, human)
+    monitor = patient.prepare(visit["steps"]) if human.get("baked") else None
     capture = DebugCapture(stage, patient, ISAAC["debug_capture_dir"], f"{visit['sd']}_{visit['exam']}_{room['id']}") \
         if ISAAC.get("debug_capture_dir") else None
     FRAME_HOOKS.clear()
     if capture:
         FRAME_HOOKS.append(capture.on_frame)
+    if monitor:
+        FRAME_HOOKS.append(monitor.on_frame)
     log = sdmod.Timeline(visit["timeline"], visit["header"])
     t0 = sim_time()
     data_cap = None
@@ -1560,8 +2004,13 @@ def run_visit(visit: dict, number: int, total: int) -> None:
                                if human.get("baked") else None)
         FRAME_HOOKS.append(data_cap.on_frame)
     cap_start = (JOB.get("capture") or {}).get("start", "spawn")
+    event = lambda text: say(f"  {visit['sd']} {log.event(sim_time() - t0, text).split('  ', 1)[1]}")     # noqa: E731
+    walked = 0                                                    # walk steps already done as part of the one before
     try:
-        for step in visit["steps"]:
+        for number_, step in enumerate(visit["steps"]):
+            if walked:
+                walked -= 1
+                continue
             STEP_STATE.update(step=step["index"], op=step["op"], projection=step.get("projection") or "")
             if data_cap and cap_start == "detector_marker":
                 data_cap.active = bool(step.get("projection")) or step.get("say") == "Model idle on the detector marker"
@@ -1576,6 +2025,21 @@ def run_visit(visit: dict, number: int, total: int) -> None:
                 patient.spawn(step)
             elif op == "idle":
                 patient.idle(step)
+            elif op == "walk" and human.get("baked"):
+                then = []                                         # walks without a stop in between are one walk
+                for following in visit["steps"][number_ + 1:]:
+                    if following["op"] != "walk":
+                        break
+                    then.append(following)
+                chain = [step, *then]
+
+                def passed(k, chain=chain):
+                    for text in (chain[k].get("done"), chain[k + 1].get("say")):
+                        if text:
+                            event(text)
+                    STEP_STATE["step"] = chain[k + 1]["index"]
+                patient.walk(step, then, passed)
+                walked, step = len(then), chain[-1]
             elif op == "walk":
                 patient.walk(step)
             elif op == "turn":
@@ -1610,7 +2074,11 @@ def run_visit(visit: dict, number: int, total: int) -> None:
         saved = data_cap.close()
         say(f"  capture: {saved} frames x {len(data_cap.streams)} streams written to {data_cap.out}")
     log.close("ok")
+    if monitor:
+        monitor.report()
     timeline.stop()
+    if monitor:
+        monitor.close()
     APP.update()
     update_sd_info(visit, "ok")
     say(f"  {visit['sd']} {visit['exam']} done: {simulated:.1f} s simulated -> {visit['timeline']}")

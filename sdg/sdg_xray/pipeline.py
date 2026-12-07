@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import coco
 from . import sd as sdmod
-from .capture import cameras_for_sd, capture_disk_estimate, choose_group_options, every_n_frames
+from .capture import cameras_for_sd, cameras_of_set, capture_disk_estimate, choose_group_options, every_n_frames
 from .config import ConfigError
 from .launcher import isaac_python, isaac_version, run_isaac
 from .paths import COMPOSE_SCENE, DEFAULT_HUMANS_ROOT, DEFAULT_OUTPUT_ROOT, DEFAULT_ROOMS_ROOT
@@ -167,9 +167,11 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
     cap = cfg["capture"]
     capture_by_sd = {}
     if cap.get("enabled"):
-        picks = choose_group_options(output_root, cap.get("groups") or {}, len(sd_names))
-        for sd_name, pick in zip(sd_names, picks):
-            capture_by_sd[sd_name] = {"groups": pick, "cameras": cameras_for_sd(cap, pick)}
+        picks = [{} for _ in sd_names] if cap.get("camera_sets") else \
+            choose_group_options(output_root, cap.get("groups") or {}, len(sd_names))
+        for i, (sd_name, pick) in enumerate(zip(sd_names, picks)):
+            capture_by_sd[sd_name] = {"groups": pick, "cameras": cameras_of_set(cap, i) if cap.get("camera_sets")
+                                      else cameras_for_sd(cap, pick)}
             log.info("%s records %s", sd_name, ", ".join(c["name"] for c in capture_by_sd[sd_name]["cameras"]))
         for v in visits:
             v["capture"] = dict(capture_by_sd[v["sd"]], dir=str(Path(v["timeline"]).parent))
@@ -199,6 +201,7 @@ def run_pipeline(cfg: dict, dry_run: bool = False, verbose: bool = False) -> int
                          # annotations/<frame>.json written; overlay: annotated images (overlay_output separate:
                          # <CAMERA>/Annotated/, RGB clean; rgb: drawn into the RGB images)
                          "annotations": bool(human["annotation_points"]),
+                         "annotations_fps": cfg["annotations"].get("fps") or cfg["isaac"].get("fps", 30) / every_n_frames(cfg),
                          "overlay": bool(human["annotation_points"]) and _overlay_on(cfg),
                          "overlay_output": _overlay_output(cfg),
                          # COCO keypoints in annotations/<frame>.json and <CAMERA>/coco_keypoints.json

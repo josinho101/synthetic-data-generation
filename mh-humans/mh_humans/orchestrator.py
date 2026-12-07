@@ -323,6 +323,7 @@ def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_
             meta["bake"] = run_bake(hid, raw_dir, human_dir, meta, bake_cfg, cfg["unreal"],
                                     reuse=reuse_raw or prepared)
             meta["files"]["motion"] = meta["bake"]["motion"]
+            warnings += [f"bake: {w}" for w in meta["bake"].get("warnings") or []]
         except Exception as e:  # noqa: BLE001  (the skinned human is still delivered)
             _LOG.exception("%s: bake failed", hid)
             warnings.append(f"bake failed: {str(e)[:200]}")

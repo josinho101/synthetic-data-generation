@@ -15,10 +15,61 @@ idle_anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_M
 # loop: true (wraps; the clip must end where it starts) | pingpong (forwards, then backwards: a cut-out piece of a
 # longer loop) | false (clamps)
 clips:
-  - {name: idle, anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Stand_Idle_Loop, end_s: 4.0, loop: pingpong}
-  - {name: walk_loop, anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Walk_Loop_F, end_s: 1.0, loop: true}   # one gait cycle
-walk_speed_mps: 1.4            # ground speed of walk_loop at its own rate (measured 2026-11-27: 1 s gait cycle,
-                               # ~0.88 m stance travel in 0.6 s); sdg scales the playback to its walk speed
+  - {name: idle, anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Stand_Idle_Loop, end_s: 4.0, loop: pingpong}   # plays the stand (below) when enabled
+
+# Walk (pose_solve.walk_clips). The engine's only forward walk is brisk: its planted foot moves at ~2 m/s (1 m steps). The
+# patient's walk is authored on planned footprints instead: planted feet stand still, legs by IK, torso and arm motion
+# from source_anim reduced with the step length. Clips walk_<start|loop|stop_l|stop_r>_<short|long>: the same timing in two
+# step lengths; sdg mixes them, so a walk ends exactly on its target. Speed = step length / step_s.
+walk:
+  enabled: true
+  source_anim: /MetaHumanCharacter/Optional/Animation/UEFNAnimPreset/Locomotion/AS_MH_Neutral_Walk_Loop_F
+  fps: 30                      # recorded rate of the walk clips (foot contacts are fast)
+  step_short: 0.40             # step length / leg length (hip - ankle); 0.62 is a normal step
+  step_long: 0.74
+  step_s: 0.6                  # heel strike to heel strike (100 steps / min); whole frames at fps
+  start_s: 1.0                 # standing -> first heel strike
+  stop_s: 1.0                  # last heel strike -> standing
+  end_s: 0.1
+  swing_share: 0.39            # of the gait cycle one foot is in the air
+  heel_strike_deg: 17          # toes up at the strike
+  toe_off_deg: 42              # heel up at toe-off
+  heel_rise_share: 0.22        # of the cycle after the strike: the heel starts to rise
+  heel_rise_power: 1.6
+  heel_back_cm: 5.0            # heel contact behind the ankle
+  track_half_width_cm: 6.5     # feet closer together than standing
+  clearance_cm: 3.0            # extra swing height
+  bob_cm: 2.2                  # pelvis up-down at a normal step
+  drop_cm: 0.2                 # pelvis below standing height (raised until no leg is fully stretched)
+  sway_cm: 2.2                 # pelvis over the standing foot
+  upper_body: 1.0              # torso motion (1 = the source's, scaled with the step length)
+  arm_swing: 1.0
+  arm_mean: 0.45               # how far the arms take the source walk's average pose (0 = hang as when standing)
+max_foot_slip_cm: 1.0          # warning: a planted foot moves more than this in a recorded walk clip
+
+# Gestures on the stand (pose_solve.gesture_tracks); sdg plays them in waits long enough (sdg isaac.yaml behavior)
+gestures:
+  enabled: true
+  clips: [glance_left, glance_right, nod, weight_shift]
+  duration_s: {glance: 1.8, nod: 1.1, weight_shift: 1.8}
+  glance_deg: 32
+  nod_deg: 9
+  shift_cm: 3.5
+  hip_tilt_deg: 3.0
+
+# Face shapes (ue/bake_clips.py stage "face"): the character's own face rig, posed by its control curves with the head at
+# rest. Stored as vertex offsets relative to the head; sdg adds them to any clip (blinking, gaze).
+face:
+  enabled: true
+  base_anim: /MetaHumanCharacter/Face/ARKit/AS_MetaHuman_ARKit_Mapping     # any face clip; its curves are replaced
+  shapes:                      # name: {control (without CTRL_expressions_; L and R are set): value}
+    blink_50: {eyeBlink: 0.5}
+    blink_100: {eyeBlink: 1.0}
+    look_left: {eyeLookLeft: 0.6}
+    look_right: {eyeLookRight: 0.6}
+    look_up: {eyeLookUp: 0.5}
+    look_down: {eyeLookDown: 0.5}
+  min_move_mm: 0.05            # vertices moving less are not stored
 
 # X-ray arm poses: one clip per entry of sdg's poses.yaml arm_poses (default: all), authored in Unreal from the idle:
 # up (poses.yaml timing.arms_up_s) | hold (pose_hold_s) | down (timing.arms_down_s)
@@ -28,6 +79,16 @@ pose_hold_s: 2.5               # baked hold; covers sdg's settle + fov + hold_af
 pose_solve:
   scale_to_body: true          # poses.yaml wrist offsets are for the ~1.8 m motion-library rig: scale by head height
   ref_head_cm: 162             # head-joint height of that rig
+  surface:                     # wrist sideways offset from this body's rest surface (skin / garment) + clearance
+    hands_on_hip: {clearance_cm: 2.5, band_cm: 2.0, depth_band_cm: 4.0, gap_cm: 2.0}
+
+# Stand (pose_solve.stand_tracks): the idle clip and the pose clips' base. The MetaHuman idle stands turned (pelvis
+# -15 deg, chest -24 deg) on staggered, turned-out feet; the stand holds ref_joints in the rest pose (square, feet side
+# by side) and removes the turn about the vertical from the detwist joints (keeps their breathing / sway).
+stand:
+  enabled: true
+  ref_joints: [pelvis, thigh_l, calf_l, foot_l, ball_l, thigh_r, calf_r, foot_r, ball_r]
+  detwist: [spine_01, spine_02, spine_03, spine_04, spine_05, neck_01, neck_02, head]   # parents first
 
 # Mapping onto the composed USD (mh_humans/bake.py convert)
 tol_mm: 5                      # a USD vertex this close to Unreal's surface counts as mapped (report only)
@@ -44,3 +105,19 @@ hide_min_cover: 0.5            # a face goes when at least this share of its cor
 pca_k: [48, 64, 96, 128, 160]
 pca_max_mm: 6.0
 pca_p9999_mm: 1.0
+
+# Stepping turns in place (pose_solve.turn_tracks; Unreal has no MetaHuman turn-in-place clip): turn_<left|right>_<deg>
+# clips authored on the stand. The foot on the turn's side steps first, the other follows (one pair of steps per
+# max_step_deg); legs by two-bone IK, feet flat; pelvis = mean of the feet's yaw, weight shift and a slight knee bend;
+# the head and chest lead. sdg plays the nearest clip for a turn and absorbs the remainder (sdg isaac.yaml).
+turns:
+  enabled: true
+  angles: [30, 60, 90, 120, 150, 180]   # sdg plays the nearest: at most 15 deg are left over
+  max_step_deg: 90             # more = two pairs of steps
+  step_s: 0.55                 # one foot's swing
+  step_gap_s: 0.45             # start to start of consecutive steps (the swings overlap slightly with the stance)
+  end_s: 0.3                   # settle after the last step
+  lift_cm: 7.0                 # swing foot lift (sine arc)
+  drop_cm: 1.5                 # pelvis sinks (knees bend) during the turn
+  shift_cm: 3.0                # weight shift onto the standing foot
+  head_lead_deg: 25.0          # head (and, less, neck / chest) turn ahead of the pelvis

@@ -74,3 +74,23 @@ Closing the GUI window during a run ends the run with an error.
 | `2` | configuration or input error (nothing was started) |
 | `124` | Isaac exceeded `isaac.run_timeout_s` and was terminated |
 | `130` | interrupted with Ctrl+C (Isaac is terminated) |
+
+## 4.7 Review video
+
+`scripts/make_video.py` turns one SD's capture into an MP4 to watch:
+
+```bash
+.venv/bin/python scripts/make_video.py ../output/sdg/<run>/SD.00001            # -> <run>/video/SD.00001_CHEST_LEFT.mp4
+.venv/bin/python scripts/run_pipeline.py --headless --set capture.fps=30 ...     # capture every simulated frame first
+```
+
+- **Layout:** the clean RGB frame on the left, the annotation overlay (`Annotated/`) on the right. The right side is
+  left out when the run has no overlay.
+- **Label:** each frame shows its frame number, its simulated time and its step and projection (from `frames.csv`).
+- **Rate:** the capture rate taken from `frames.csv`, so the video plays in real time; `--fps` overrides it. With
+  `capture.fps: 2` the motion is jumpy, and `capture.fps: 30` gives smooth video. That is about 2,000 frames per chest
+  visit, ~6–7 GB with all streams as PNG.
+- **Encoder:** Blender's built-in FFmpeg (H.264, standard view transform: the frames' own colours), since the machine
+  has no ffmpeg; `blender` must be on PATH.
+- **Several cameras:** `--cameras FAR_LEFT,FAR_RIGHT` puts their RGB frames side by side, with the camera names.
+- **Options:** `--exam`, `--camera` (default: the first one), `--out`.

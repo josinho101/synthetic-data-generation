@@ -29,6 +29,7 @@ Mapping (from the 2026-11-27 spike, output/bake/<id>_body_rom):
 
 import json
 import logging
+import math
 import re
 import sys
 import time
@@ -44,6 +45,8 @@ _LOG = logging.getLogger("mh_humans.bake")
 MH_JOINTS = ["root", "pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "neck_01", "neck_02", "head",
              *[f"{n}_{s}" for s in "lr" for n in ("clavicle", "upperarm", "lowerarm", "hand", "thigh", "calf", "foot",
                                                     "ball")]]
+WALK_JOINTS = [j for j in MH_JOINTS if j != "root"]
+FINGERS = [f"{f}_{n}_{s}" for s in "lr" for f in ("thumb", "index", "middle", "ring", "pinky") for n in ("01", "02", "03")]
 SPINE_CHAIN = ["pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "neck_01", "neck_02", "head"]
 HEAD_JOINTS = ["spine_05", "neck_01", "neck_02", "head"]
 UE_TO_USD = np.diag([1.0, -1.0, 1.0])                     # Unreal is left-handed: mirror Y (cm -> m separately)
@@ -88,6 +91,26 @@ def clip_plan(cfg: dict, poses: dict) -> list:
     for name in cfg.get("poses", list((poses.get("arm_poses") or {}).keys())):
         end = float(t.get("arms_up_s", 2.5)) + hold + float(t.get("arms_down_s", 2.2))
         plan.append({"name": name, "author": True, "start_s": 0.0, "end_s": end, "loop": False})
+    turns = cfg.get("turns") or {}
+    if turns.get("enabled", False):                               # stepping turns in place (pose_solve.turn_tracks)
+        for deg in turns.get("angles", [90, 180]):
+            for direction in ("left", "right"):
+                plan.append({"name": f"turn_{direction}_{int(deg)}", "author": True, "start_s": 0.0, "end_s": None,
+                             "loop": False, "turn": {"deg": float(deg), "direction": direction},
+                             "meta": {"turn": True}})
+    walk = cfg.get("walk") or {}
+    if walk.get("enabled", False):                                # patient-paced walk (pose_solve.walk_clips)
+        from .pose_solve import WALK_PARTS
+        for size in ("short", "long"):
+            for part in WALK_PARTS:
+                plan.append({"name": f"walk_{part}_{size}", "author": True, "start_s": 0.0, "end_s": None,
+                             "loop": part == "loop", "fps": float(walk.get("fps", 30)), "walk": True,
+                             "meta": {"walk": part, "size": size, "fps": float(walk.get("fps", 30))}})
+    gestures = cfg.get("gestures") or {}
+    if gestures.get("enabled", False):                            # small gestures on the stand
+        for name in gestures.get("clips", []):
+            plan.append({"name": name, "author": True, "start_s": 0.0, "end_s": None, "loop": False, "gesture": True,
+                         "meta": {"gesture": True}})
     return plan
 
 
@@ -239,6 +262,7 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
     from scipy.spatial import cKDTree
 
     t0 = time.time()
+    rec.lift_m = lift_m
     tol = float(cfg.get("tol_mm", 5.0)) * 1e-3
     report = {"meshes": {}, "warnings": []}
     st = Usd.Stage.Open(str(source_usd))
@@ -269,7 +293,8 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
         n = int(rec.meta["clips"][c["name"]]["frames"])
         starts[c["name"]] = total
         clips_meta[c["name"]] = {"start": total, "frames": n, "loop": c.get("loop") or False,
-                                 **({"phases_s": c["phases_s"]} if c.get("phases_s") else {})}
+                                 **({"phases_s": c["phases_s"]} if c.get("phases_s") else {}),
+                                 **(c.get("meta") or {})}
         total += n
     allF = np.concatenate([to_usd(rec.frames(c["name"]).reshape(-1, 3)).reshape(-1, len(rec.U), 3).astype(np.float32)
                            for c in plan])
@@ -394,6 +419,20 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
     rest_frames = np.tile(np.eye(4), (len(mh_names), 1, 1))
     rest_frames[:, :3, 3] = np.stack([to_usd(refM[n][:3, 3]) for n in mh_names])
     mh = np.einsum("fjab,jbc,jcd->fjad", mh, np.linalg.inv(mh_rest), rest_frames).astype(np.float32)
+    if "pelvis" in mh_names:                                      # turn clips: the body's yaw over the clip (USD, deg)
+        ip = mh_names.index("pelvis")
+        for name, cm in clips_meta.items():
+            if cm.get("turn"):
+                cm["turn_deg"] = turn_degrees(mh[cm["start"]:cm["start"] + cm["frames"], ip])
+
+    if walk_slip(mh, mh_names, clips_meta, fps, report) > float(cfg.get("max_foot_slip_cm", 1.0)):
+        report["warnings"].append(f"walk: a planted foot slips {report['walk_slip_cm']} cm")
+
+    # face shapes: offsets of the vertices that move, mesh-local at rest; sdg turns them with the head
+    face_arrays = {}
+    if rec.meta.get("face_shapes"):
+        face_arrays = face_shapes(rec, meshes, W, rel_path, face_k, float((cfg.get("face") or {}).get("min_move_mm", 0.05)))
+        report["face_shapes"] = {str(n): int(k) for n, k in zip(face_arrays["face_names"], face_arrays["face_count"])}
 
     # compressed motion of the visible vertices (principal components)
     starts_f = np.r_[0, np.cumsum(counts0)[:-1]]
@@ -413,7 +452,7 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
         mean=comp["mean"], basis=comp["basis"], coef=comp["coef"],
         rigid_paths=np.array(list(rigid)), rigid_local=np.stack([rigid[k] for k in rigid], 1) if rigid else rest_body,
         hide_mesh=np.array(rel_path(body)), hide_keep=keep,
-        mh_names=np.array(mh_names), mh_world=mh, za_names=np.array(za_names), za_world=za)
+        mh_names=np.array(mh_names), mh_world=mh, za_names=np.array(za_names), za_world=za, **face_arrays)
     report.update(frames=total, fps=fps, clips=clips_meta, seconds=round(time.time() - t0, 1),
                   compression={k: v for k, v in comp.items() if k not in ("mean", "basis", "coef")},
                   motion_mb=round(motion_npz.stat().st_size / 1e6, 1))
@@ -444,6 +483,89 @@ def compress_motion(X: np.ndarray, cfg: dict) -> dict:
                 stats["p9999_mm"] <= float(cfg.get("pca_p9999_mm", 1.0)):
             break
     return best
+
+
+def walk_slip(mh: np.ndarray, names: list, clips: dict, fps: float, report: dict) -> float:
+    """Largest way (cm) the ball of a planted foot moves over the floor in a recorded walk clip: its position plus the
+    root's way along the front (-Y), over each stretch in which it is on the floor. -> report["walk_slip_cm"]."""
+    worst = 0.0
+    for c in clips.values():
+        if not c.get("walk"):
+            continue
+        way = np.asarray(c["travel_m"])
+        for s in "lr":
+            p = mh[c["start"]:c["start"] + c["frames"], names.index(f"ball_{s}"), :3, 3].astype(float).copy()
+            p[:, 1] -= way[:len(p)]
+            down = planted(p)
+            k = 0
+            while k < len(p):
+                if not down[k]:
+                    k += 1
+                    continue
+                e = k
+                while e + 1 < len(p) and down[e + 1]:
+                    e += 1
+                worst = max(worst, 100.0 * float(np.linalg.norm(p[k:e + 1, :2] - p[k, :2], axis=1).max()))
+                k = e + 1
+    report["walk_slip_cm"] = round(worst, 2)
+    return worst
+
+
+def planted(p: np.ndarray, tol_m: float = 0.001) -> np.ndarray:
+    """Frames in which a ball-of-foot track (world, metres) is on the floor: within tol_m of its lowest height."""
+    return p[:, 2] < p[:, 2].min() + tol_m
+
+
+def face_shapes(rec, meshes, W, rel_path, face_k: int, min_mm: float) -> dict:
+    """The recorded face shapes on the human's own head meshes (skin, lashes, eyes, ...): every vertex on Unreal's face
+    surface moves with its triangle. Offsets in world axes at rest (m), only vertices moving > min_mm.
+    face_axes [P, 3, 3]: human axes -> mesh-local axes (row vectors).
+    -> face_names [S], face_mesh [K] (index into face_paths), face_index [K], face_offsets [S, K, 3], face_count [S]."""
+    start = int(np.sum([rec.nv[c] for c in rec.comps[:face_k]]))
+    n = rec.nv["Face"]
+    load = lambda name: np.fromfile(rec.dir / "face" / f"{name}.f32", np.float32).reshape(-1, 3).astype(float)   # noqa: E731
+    names = [s for s in rec.meta["face_shapes"] if s != "neutral"]
+    neutral = load("neutral")
+    move = np.stack([load(s) - neutral for s in names]) * 0.01 @ UE_TO_USD.T          # [S, n, 3] m, USD axes
+    tri = rec.T[rec.owner[rec.T[:, 0]] == face_k] - start
+    # the lift and the axes are in W already: map the face's rest surface the same way
+    lift = np.array([0.0, 0.0, float(rec.lift_m)])
+    U = rec.U[start:start + n] * 0.01 @ UE_TO_USD.T + lift
+    paths, mesh_i, index, offsets, axes = [], [], [], [], []
+    for p in meshes:
+        if "_mh_outfit_" in str(p.GetPath()) or p.GetName() == "hair":
+            continue
+        Pw, M = W[p.GetPath()]
+        near = np.where((Pw[:, 2] > U[:, 2].min()) & (Pw[:, 2] < U[:, 2].max() + 0.01))[0]
+        if not len(near):
+            continue
+        # a thin part (lashes, eyes) must follow its own surface, not the skin next to it: nearest vertex patch
+        ti, bary, q = project_to_surface(Pw[near], U, tri)
+        ok = np.linalg.norm(Pw[near] - q, axis=1) < 0.003
+        d = np.einsum("snkd,nk->snd", move[:, tri[ti]], bary)
+        keep = ok & (np.linalg.norm(d, axis=2).max(0) > min_mm * 1e-3)
+        if keep.any():
+            mesh_i.append(np.full(int(keep.sum()), len(paths)))
+            paths.append(rel_path(p))
+            axes.append(np.linalg.inv(M)[:3, :3])
+            index.append(near[keep])
+            offsets.append(d[:, keep])
+    off = np.concatenate(offsets, 1).astype(np.float32)
+    return {"face_names": np.array(names), "face_paths": np.array(paths), "face_axes": np.array(axes),
+            "face_mesh": np.concatenate(mesh_i).astype(np.int16),
+            "face_index": np.concatenate(index).astype(np.int32), "face_offsets": off,
+            "face_count": (np.linalg.norm(off, axis=2) > min_mm * 1e-3).sum(1)}
+
+
+def turn_degrees(pelvis: np.ndarray) -> float:
+    """Yaw (deg, about USD +Z) of a joint over frames [F, 4, 4], accumulated frame to frame (a 180 deg turn is
+    +180 or -180, not ambiguous)."""
+    total, R0 = 0.0, pelvis[0, :3, :3]
+    for f in range(1, len(pelvis)):
+        R = pelvis[f, :3, :3] @ R0.T
+        total += math.degrees(math.atan2(R[1, 0], R[0, 0]))
+        R0 = pelvis[f, :3, :3]
+    return round(total, 2)
 
 
 def head_local_matrices(prim, rel_head, to_usd, M) -> np.ndarray:
@@ -505,7 +627,8 @@ def za_tracks(za_usd: Path, mh_names: list, mh_rest: np.ndarray, mh: np.ndarray)
 def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
     """The Unreal part of the bake (needs only the saved Unreal build): skeleton stage -> pose solve -> bake stage.
     Writes raw_dir/bake (recording, plan.json). -> {timings}."""
-    from .pose_solve import IK_JOINTS, TRACK_JOINTS, pose_tracks
+    from .pose_solve import (IK_JOINTS, TRACK_JOINTS, gesture_tracks, pose_tracks, stand_tracks, turn_tracks,
+                             walk_clips)
     from .unreal_runner import run_ue_script
 
     bdir = raw_dir / "bake"
@@ -516,27 +639,98 @@ def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
               "fps": float(cfg.get("fps", 15)), "wait_ticks": int(cfg.get("wait_ticks", 2)),
               "ref_wait": int(cfg.get("ref_wait", 30)), "joints": MH_JOINTS}
     timings = {}
-    # 1. idle skeleton for the arm IK
+    stand = cfg.get("stand") or {}
+    stand_on = bool(stand.get("enabled", True))
+    stand_dest = f"{common['package']}/Bake/{hid}/AS_stand"
+    walk = cfg.get("walk") or {}
+    walk_on = bool(walk.get("enabled", False))
+    if not stand_on and any(c.get("turn") or c.get("walk") or c.get("gesture") for c in plan):
+        raise RuntimeError("turn, walk and gesture clips need the stand (bake.yaml stand.enabled)")
+    author = {}
+    sk = dict(common, stage="skeleton", idle=cfg["idle_anim"], ik_joints=IK_JOINTS, local_tracks=TRACK_JOINTS)
+    surface_mesh = None
+    if stand_on:
+        # 1a. rest pose + the idle's torso rotations (+ rest surfaces) -> the stand clip
+        t = time.time()
+        ref_joints = list(dict.fromkeys(["root", "pelvis"] + list(stand.get("detwist", [])) +
+                                        list(stand.get("ref_joints", []))))
+        run_ue_script("bake_clips.py", dict(common, stage="skeleton", ref_pass=True, idle=cfg["idle_anim"],
+                                            ref_joints=ref_joints, ref_meshes=True,
+                                            local_tracks=["pelvis"] + list(stand.get("detwist", [])),
+                                            meta_file="skeleton_ref_meta.json",
+                                            **({"walk_src": {"anim": walk["source_anim"], "joints": WALK_JOINTS}}
+                                               if walk_on else {})),
+                      bdir / "spec_skeleton_ref.json", bdir / "skeleton_ref_meta.json", bdir / "ue_skeleton_ref.log",
+                      ucfg, timeout_s=float(cfg.get("timeout_s", 1800)))
+        timings["unreal_rest"] = round(time.time() - t, 1)
+        ref = json.loads((bdir / "skeleton_ref.json").read_text())
+        st = stand_tracks(ref, stand)
+        author["stand"] = {"base": cfg["idle_anim"], "dest": stand_dest, "tracks": st["tracks"],
+                           "positions": st["positions"], "anim_fps": ref.get("anim_fps", 30.0)}
+        surface_mesh = np.concatenate([np.fromfile(bdir / "ref_mesh" / f"{c}.f32", np.float32).reshape(-1, 3)
+                                       for c in ref.get("meshes", {})])
+        sk.update(author={"stand": author["stand"]}, idle_author="stand", idle_dest=stand_dest,
+                  stand_fix={"pelvis_rel": st["positions"]["pelvis"]})      # Unreal rescales the pelvis: corrected
+    # 1b. skeleton for the arm IK (on the stand, or the idle)
     t = time.time()
-    run_ue_script("bake_clips.py", dict(common, stage="skeleton", idle=cfg["idle_anim"], ik_joints=IK_JOINTS,
-                                        local_tracks=TRACK_JOINTS),
-                  bdir / "spec_skeleton.json", bdir / "skeleton_meta.json", bdir / "ue_skeleton.log", ucfg,
-                  timeout_s=float(cfg.get("timeout_s", 1800)))
+    run_ue_script("bake_clips.py", sk, bdir / "spec_skeleton.json", bdir / "skeleton_meta.json",
+                  bdir / "ue_skeleton.log", ucfg, timeout_s=float(cfg.get("timeout_s", 1800)))
     timings["unreal_skeleton"] = round(time.time() - t, 1)
     skel = json.loads((bdir / "skeleton.json").read_text())
+    if stand_on and skel.get("stand_positions"):                  # the pelvis translation as corrected in pass B
+        author["stand"]["positions"] = skel["stand_positions"]
+    base = stand_dest if stand_on else cfg["idle_anim"]
+    for c in plan:                                                # the idle clip plays the stand
+        if stand_on and c["name"] == "idle":
+            c["anim"] = stand_dest
     # 2. pose clips solved on this body
     timing = dict(poses.get("timing") or {}, hold_s=float(cfg.get("pose_hold_s", 4.0)))
-    author = {}
+    psolve = cfg.get("pose_solve") or {}
+    surfaces = {}
+    body_clips = {}
+    if stand_on:
+        offset = np.array(st["positions"]["pelvis"], float) - np.array(author["stand"]["positions"]["pelvis"], float)
+        on_stand = {"tracks": st["tracks"]}
+        if walk_on:
+            arms0 = {j: skel["idle_local"][j][0] for j in TRACK_JOINTS}
+            body_clips = walk_clips(ref, on_stand, arms0, json.loads((bdir / "walk_src.json").read_text()), walk, offset)
     for c in plan:
-        if c.get("author"):
-            spec = pose_tracks(skel, poses["arm_poses"][c["name"]], timing, cfg.get("pose_solve") or {})
+        if c.get("turn") or c.get("walk") or c.get("gesture"):    # authored on the stand: stepping turns, walk, gestures
+            if c.get("turn"):
+                spec = turn_tracks(ref, on_stand, c["turn"]["deg"], c["turn"]["direction"], cfg.get("turns") or {}, offset)
+            elif c.get("walk"):
+                spec = body_clips[c["name"]]
+                step = 1.0 / float(c["fps"])                      # the root's way at the recorded frames (m)
+                keys = np.arange(len(spec["travel_cm"])) / float(skel.get("anim_fps", 30.0))
+                n = int(round(spec["duration_s"] / step)) + 1
+                c["meta"].update(step_m=round(spec["step_cm"] / 100.0, 5),
+                                 travel_m=[round(float(v) / 100.0, 5) for v in
+                                           np.interp(np.arange(n) * step, keys, spec["travel_cm"])])
+            else:
+                spec = gesture_tracks(ref, on_stand, c["name"], cfg["gestures"], offset)
+            c["end_s"] = spec["duration_s"]
+            author[c["name"]] = {"base": base, "tracks": spec["tracks"], "positions": spec["positions"],
+                                 "dest": f"{common['package']}/Bake/{hid}/AS_{c['name']}",
+                                 "anim_fps": skel.get("anim_fps", 30.0), **({"hold": FINGERS} if c.get("walk") else {})}
+        elif c.get("author"):
+            sc = (psolve.get("surface") or {}).get(c["name"])
+            surface = dict(sc, points=surface_mesh) if sc and surface_mesh is not None else None
+            spec = pose_tracks(skel, poses["arm_poses"][c["name"]], timing, psolve, surface)
+            if surface:
+                surfaces[c["name"]] = surface.get("wrist_cm")
             c["phases_s"] = spec["phases_s"]
-            author[c["name"]] = {"base": cfg["idle_anim"], "tracks": spec["tracks"],
+            author[c["name"]] = {"base": base, "tracks": spec["tracks"],
                                  "dest": f"{common['package']}/Bake/{hid}/AS_{c['name']}",
                                  "anim_fps": skel.get("anim_fps", 30.0)}
+    if surfaces:                                                  # body-aware wrist targets (library frame, cm)
+        (bdir / "pose_surface.json").write_text(json.dumps(surfaces, indent=1))
     # 3. record every clip
     t = time.time()
-    run_ue_script("bake_clips.py", dict(common, stage="bake", author=author,
+    face = cfg.get("face") or {}
+    face_spec = {"face": {"base": face["base_anim"],
+                          "shapes": {n: {f"CTRL_expressions_{c}{s}": v for c, v in sh.items() for s in "LR"}
+                                     for n, sh in face["shapes"].items()}}} if face.get("enabled", False) else {}
+    run_ue_script("bake_clips.py", dict(common, stage="bake", author=author, **face_spec,
                                         clips=[{k: v for k, v in c.items() if k != "phases_s"} for c in plan]),
                   bdir / "spec_bake.json", bdir / "meta.json", bdir / "ue_bake.log", ucfg,
                   timeout_s=float(cfg.get("timeout_s", 1800)))
@@ -573,10 +767,12 @@ def run_bake(hid: str, raw_dir: Path, human_dir: Path, meta: dict, cfg: dict, uc
     t = time.time()
     report = convert(rec, source, out_npz, human_dir / f"{hid}.usd", lift, plan, cfg)
     timings["convert"] = round(time.time() - t, 1)
-    walk = next((c for c in plan if c["name"] == "walk_loop"), None)
+    walk = {c["meta"]["size"]: c["meta"]["step_m"] for c in plan if (c.get("meta") or {}).get("walk") == "loop"}
     (bdir / "bake_report.json").write_text(json.dumps(report, indent=1, default=str))
     return {"motion": out_npz.name, "fps": report["fps"], "frames": report["frames"],
-            "clips": report["clips"], "walk_speed_mps": float(cfg.get("walk_speed_mps", 1.4)) if walk else None,
+            "clips": {n: {k: v for k, v in c.items() if k != "travel_m"} for n, c in report["clips"].items()},
+            "walk_step_m": walk or None, "walk_slip_cm": report.get("walk_slip_cm"), "warnings": report["warnings"],
+            "face_shapes": report.get("face_shapes"),
             "fit_residual_mm": report["fit_residual_mm"], "hidden_body": report["hidden_body"],
             "compression": report["compression"], "motion_mb": report["motion_mb"], "timings": timings,
             "seconds": round(time.time() - t0, 1), "mapping": {k: {kk: v.get(kk) for kk in ("within_tol", "median_mm")}
