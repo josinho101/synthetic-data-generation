@@ -1,0 +1,1 @@
+scp "gehc-1@192.168.3.43:/home/gehc-1/Joseph/SandBox/synthetic-data-generation/output/sdg/run-20261207-190714/video/*.mp4"
