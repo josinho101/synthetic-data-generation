@@ -5,7 +5,7 @@ import re
 
 from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
-from ..sampling.distributions import hex_to_rgb
+from ..sampling.distributions import hex_to_linear, hex_to_rgb
 
 # (normal, 4 corners as sign triples, uv axes as (axis index, sign) pairs)
 _FACES = [
@@ -153,6 +153,107 @@ def cylinder_mesh(stage, path, radius, length, axis="z", center=(0, 0, 0), segme
     return mesh
 
 
+def _mesh(stage, path, points, normals, counts, indices):
+    """Mesh from per-point positions / normals (points are shared only where the surface is smooth). UVs: object x, z."""
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    ext = ([min(p[i] for p in points) for i in range(3)], [max(p[i] for p in points) for i in range(3)])
+    _finish_mesh(mesh, points, counts, indices, normals, [(p[0] + p[1], p[2]) for p in points], ext)
+    return mesh
+
+
+def rounded_box_mesh(stage, path, size, center=(0, 0, 0), radius=0.02, steps=4):
+    """Box with all edges and corners rounded (smooth normals). radius is clamped to half the smallest side."""
+    hx, hy, hz = (s / 2.0 for s in size)
+    r = min(radius, hx, hy, hz)
+    arc = [math.pi / 2 * k / steps for k in range(steps + 1)]
+    ring = []                                          # (angle, sign x, sign y); each quadrant owns its end points
+    for q, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        ring += [(q * math.pi / 2 + a, sx, sy) for a in arc]
+    lat = [(-math.pi / 2 + a, -1) for a in arc] + [(a, 1) for a in arc]
+    points, normals, counts, indices = [], [], [], []
+    for th, sz in lat:
+        for ph, sx, sy in ring:
+            n = (math.cos(th) * math.cos(ph), math.cos(th) * math.sin(ph), math.sin(th))
+            normals.append(n)
+            points.append((center[0] + sx * (hx - r) + r * n[0], center[1] + sy * (hy - r) + r * n[1],
+                           center[2] + sz * (hz - r) + r * n[2]))
+    m = len(ring)
+    for j in range(len(lat) - 1):
+        for i in range(m):
+            k = (i + 1) % m
+            indices += [j * m + i, j * m + k, (j + 1) * m + k, (j + 1) * m + i]
+            counts.append(4)
+    corners = [q * (steps + 1) for q in range(4)]      # flat top / bottom
+    top = (len(lat) - 1) * m
+    indices += [top + c for c in corners] + list(reversed(corners))
+    counts += [4, 4]
+    return _mesh(stage, path, points, normals, counts, indices)
+
+
+def sweep_mesh(stage, path, line, radius, segments=12, closed=False, flatten=1.0):
+    """Round bar along a polyline (handles, hoses). radius: number or one value per point; `flatten` scales the
+    section's second axis."""
+    import numpy as np
+    p = np.asarray(line, float)
+    n = len(p)
+    radii = [float(radius)] * n if isinstance(radius, (int, float)) else [float(v) for v in radius]
+    nxt, prv = np.roll(p, -1, axis=0), np.roll(p, 1, axis=0)
+    if not closed:
+        nxt[-1], prv[0] = p[-1], p[0]
+    tan = nxt - prv
+    tan /= np.linalg.norm(tan, axis=1, keepdims=True)
+    ref = np.eye(3)[int(np.argmin(np.abs(tan[0])))]
+    u = np.cross(tan[0], ref)
+    points, normals, counts, indices = [], [], [], []
+    for k in range(n):                                 # parallel transport: the section does not twist
+        u = u - tan[k] * float(u @ tan[k])
+        u /= np.linalg.norm(u)
+        v = np.cross(tan[k], u)
+        for s in range(segments):
+            a = 2 * math.pi * s / segments
+            d = u * math.cos(a) + v * math.sin(a) * flatten
+            points.append(tuple(float(c) for c in p[k] + radii[k] * d))
+            normals.append(tuple(float(c) for c in d / np.linalg.norm(d)))
+    for k in range(n if closed else n - 1):
+        a, b = k * segments, ((k + 1) % n) * segments
+        for s in range(segments):
+            t = (s + 1) % segments
+            indices += [a + s, a + t, b + t, b + s]
+            counts.append(4)
+    if not closed:
+        for k, sign in ((0, -1.0), (n - 1, 1.0)):
+            base = len(points)
+            ids = list(range(segments)) if sign > 0 else list(reversed(range(segments)))
+            points += [points[k * segments + s] for s in ids]
+            normals += [tuple(float(c) * sign for c in tan[k])] * segments
+            indices += list(range(base, base + segments))
+            counts.append(segments)
+    return _mesh(stage, path, points, normals, counts, indices)
+
+
+def smooth_line(control, per_span=8):
+    """Catmull-Rom curve through the control points."""
+    c = [control[0]] + list(control) + [control[-1]]
+    out = []
+    for i in range(1, len(c) - 2):
+        p0, p1, p2, p3 = c[i - 1], c[i], c[i + 1], c[i + 2]
+        for k in range(per_span):
+            t = k / per_span
+            out.append(tuple(0.5 * (2 * b + (d - a) * t + (2 * a - 5 * b + 4 * d - e) * t * t +
+                                    (3 * b - a - 3 * d + e) * t ** 3) for a, b, d, e in zip(p0, p1, p2, p3)))
+    return out + [tuple(float(v) for v in control[-1])]
+
+
+def rounded_loop(half_a, half_b, radius, steps=5):
+    """Closed rounded rectangle [(a, b), ...] centred at 0."""
+    pts = []
+    for q, (sa, sb) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        for k in range(steps + 1):
+            ang = math.pi / 2 * (q + k / steps)
+            pts.append((sa * (half_a - radius) + radius * math.cos(ang), sb * (half_b - radius) + radius * math.sin(ang)))
+    return pts
+
+
 def _flip(indices, counts):
     out, pos = [], 0
     for c in counts:
@@ -174,7 +275,9 @@ class Looks:
         return self.cache.get(safe_name(name))
 
     def make(self, name, color="#cccccc", roughness=0.5, metallic=0.0, clearcoat=0.0, clearcoat_roughness=0.05,
-             texture=None, opacity=1.0, opacity_from_texture=False, emissive=None, ior=1.5):
+             texture=None, opacity=1.0, opacity_from_texture=False, emissive=None, ior=1.5, glow=False,
+             linear=False):
+        """linear: convert the sRGB colour to linear light, so it looks like the same colour in a texture."""
         name = safe_name(name)
         if name in self.cache:
             return self.cache[name]
@@ -202,12 +305,15 @@ class Looks:
             tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
             rgb = tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
             shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(rgb)
+            if glow:                                   # lit screen: the texture also emits
+                shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(rgb)
             if opacity_from_texture:
                 alpha = tex.CreateOutput("a", Sdf.ValueTypeNames.Float)
                 shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(alpha)
                 shader.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(0.5)
         else:
-            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*hex_to_rgb(color)))
+            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(
+                Gf.Vec3f(*(hex_to_linear(color) if linear else hex_to_rgb(color))))
         if not opacity_from_texture and opacity < 1.0:
             shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(opacity))
         out = shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)

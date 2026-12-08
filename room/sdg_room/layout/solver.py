@@ -1,7 +1,9 @@
 """Layout solver: turns a sampled room spec into floor positions for everything in the room.
 
-Order: check-in room (outside the X-ray room) + connecting door -> entrance (its outer door) -> wall stand (detector) -> tube stand + rail -> floor marker
--> exam-camera tripods -> keep-out zones (door swings, beam corridor, marker, rail) -> table / stretcher -> props -> walk check.
+Order: check-in room (outside the X-ray room) + connecting door -> entrance (its outer door) -> wall stand (detector), floor
+marker, tube stand + rail -> exam-camera tripods -> table / stretcher -> system cabinet -> props -> walk check.
+The machine follows GE's room layout: the rail runs parallel to the beam, at the right of a patient facing the detector,
+and the table lies on the beam line behind the patient.
 Everything is an axis-aligned rectangle (objects are rotated by multiples of 90 deg). A layout that cannot be
 solved raises LayoutError; the manifest then resamples the room.
 """
@@ -21,7 +23,32 @@ _LOG = logging.getLogger("sdg_room.layout")
 
 def collimator_front(tube: dict) -> float:
     """Distance from the focal spot to the front face of the collimator (towards the detector)."""
-    return 0.6 * tube["housing_radius_m"] + tube["collimator_size_m"][1]
+    return tube["collimator"]["front_m"]
+
+
+def focal_reach(tube: dict) -> float:
+    """Distance from the rail / column centre line to the beam line."""
+    return tube["beam_offset_m"] - tube["rail_size_m"][0] / 2
+
+
+def detector_face_offset(eq: dict) -> float:
+    """Distance of the detector housing front from its wall."""
+    return eq["wall_stand"]["back_gap_m"] + eq["wall_stand"]["length_m"]
+
+
+def focal_distance(eq: dict, sid: float) -> float:
+    """Focal spot -> front of the detector housing (the image plane lies behind it)."""
+    return sid - eq["detector"]["plane_depth_m"]
+
+
+def rail_span(eq: dict, width: float):
+    """Rail along the beam as distances from the detector wall: (near end, far end, carriage min, carriage max). The
+    column can come as close as the shortest SID needs; the rail moves towards the detector in a narrow room."""
+    t = eq["tube_stand"]
+    end = (t["rail_length_m"] - t["rail_travel_m"]) / 2
+    near = detector_face_offset(eq) + focal_distance(eq, min(eq["sid_m"].values())) - 0.02 - end
+    near = max(min(near, width - t["rail_end_gap_m"] - t["rail_length_m"]), 0.05)
+    return near, near + t["rail_length_m"], near + end, near + end + t["rail_travel_m"]
 
 
 LATERAL_MOUNTS = ("detector_lateral_left", "detector_lateral_right")
@@ -187,180 +214,174 @@ class _Layout:
         self.out["entrance_marker"] = {"outline": outline.as_list(), "stand_point": [px, py], "yaw_deg": yaw}
 
     # --- equipment -------------------------------------------------------------------------------
-    def _wall_block_x(self, wall_name: str) -> float:
-        """Smallest x on a long wall of the X-ray room that objects can use (the check-in room and its doors are
-        outside the X-ray room, so the whole wall; door zones are checked separately)."""
-        return 0.0
-
     def equipment(self):
         eq, e = self.cfg["equipment"], self.spec["equipment"]
         ws, det, hd, tube = eq["wall_stand"], eq["detector"], eq["handles"], eq["tube_stand"]
         det_wall = "north" if self.spec["detector_side"] == "left" else "south"
-        tube_wall = "south" if det_wall == "north" else "north"
-        d_face = e["detector_face_offset_m"]
+        n_y = -1.0 if det_wall == "north" else 1.0        # detector normal (into the room)
+        right = -n_y                                      # x direction of the patient's right (facing the detector)
+        wall_y = self.W if det_wall == "north" else 0.0
+        d_face = detector_face_offset(eq)
 
-        # wall stand: local frame = wall at y=0, +y into the room
-        half_w = max(ws["base_size_m"][0] / 2, det["housing_size_m"][0] / 2 + hd["standoff_m"] + 2 * hd["bar_radius_m"])
-        depth = max(ws["base_size_m"][1], d_face)
-        lo = self._wall_block_x(det_wall) + max(ws["x_margin_m"], half_w)
-        hi = self.L - max(ws["x_margin_m"], half_w)
+        # position along the wall: room for the side cameras on both sides and for the rail on the right
+        half_w = max(ws["base_size_m"][0] / 2, det["housing_size_m"][0] / 2 + hd["standoff_m"] + hd["bar_radius_m"])
+        side = max(ws["x_margin_m"], half_w)
+        rail_side = max(side, tube["beam_offset_m"] + tube["rail_wall_gap_m"])
+        lo = rail_side if right < 0 else side
+        hi = self.L - (rail_side if right > 0 else side)
         if hi < lo:
-            raise LayoutError("no room for the wall stand on the detector wall")
-        reach = self._lateral_reach(d_face, e["stand_gap_m"])
-        if reach > 0:   # keep the side-on exam-camera tripods inside the room when the wall is long enough
-            r_lo, r_hi = max(lo, self._wall_block_x(det_wall) + reach), min(hi, self.L - reach)
-            if r_lo <= r_hi:
-                lo, hi = r_lo, r_hi
-        if ws.get("placement", "far_end") == "far_end":
-            # as far from the connecting door (x = 0) as the end wall and the exam-camera tripods allow: the patient
-            # walks in without passing the stand or a tripod, and the free stretch near the door suits a table
-            det_x = hi
-        elif self.spec["patient_support"] == "none":
-            det_x = lo + e["detector_x_u"] * (hi - lo)
-        else:   # keep a long free stretch for the table / stretcher: stand close to the far end wall
-            det_x = max(lo, hi - e["detector_x_u"] * 0.6)
-        wall_y = 0.0 if det_wall == "south" else self.W
-        yaw_d = WALL_YAW[det_wall]
-        stand_rect = transform_rect(Rect(-half_w, 0, half_w, depth), det_x, wall_y, yaw_d)
+            raise LayoutError("no room for the wall stand and the tube rail along the detector wall")
+        reach = self._lateral_reach()
+        r_lo, r_hi = max(lo, reach), min(hi, self.L - reach)
+        if r_lo <= r_hi:
+            lo, hi = r_lo, r_hi
+        # far_end: as far from the connecting door (x = 0) as possible, the patient walks in without passing the machine
+        det_x = hi if ws.get("placement", "far_end") == "far_end" else lo + e["detector_x_u"] * (hi - lo)
 
-        # tube stand: local frame = tube wall at y=0, +y towards the detector
+        def area(u0, u1, v0, v1) -> Rect:
+            """u: from the beam line to the patient's right, v: from the detector wall into the room."""
+            xs, ys = sorted((det_x + right * u0, det_x + right * u1)), sorted((wall_y + n_y * v0, wall_y + n_y * v1))
+            return Rect(xs[0], ys[0], xs[1], ys[1])
+
+        self.area = area
+        stand_rect = area(-half_w, half_w, ws["back_gap_m"], d_face)
+
+        # tube stand: rail parallel to the beam, column at the SID
         sid = e["sid_m"]
-        f_off = self.W - d_face - sid
-        arm = f_off - tube["rail_offset_m"] - tube["column_size_m"][1] / 2 - tube["housing_radius_m"]
-        if arm < tube["arm_min_length_m"] - 1e-6:
+        v_focal = d_face + focal_distance(eq, sid)
+        rail_v0, rail_v1, v_min, v_max = rail_span(eq, self.W)
+        if rail_v1 > self.W - 0.02 or not v_min - 1e-6 <= v_focal <= v_max + 1e-6:
             raise LayoutError(f"SID {sid:.2f} m does not fit across the room")
-        r_lo, r_hi = self._wall_block_x(tube_wall) + 0.02, self.L - 0.02
-        rail_len = min(e["rail_length_m"], r_hi - r_lo)
-        c_lo = max(r_lo + rail_len / 2, det_x - rail_len / 2 + 0.25)
-        c_hi = min(r_hi - rail_len / 2, det_x + rail_len / 2 - 0.25)
-        if c_hi < c_lo:
-            raise LayoutError("tube rail cannot reach the wall-stand position")
-        rail_cx = c_lo + e["rail_shift_u"] * (c_hi - c_lo)
-        tube_y = 0.0 if tube_wall == "south" else self.W
-        yaw_t = WALL_YAW[tube_wall]
-        carriage_x = det_x - rail_cx                      # along the rail, in the tube-stand frame
-        if yaw_t == 180.0:
-            carriage_x = -carriage_x
-        cw, cdp = tube["carriage_size_m"][0], tube["carriage_size_m"][1]
-        coll_d = collimator_front(tube)
-        half_t = max(cw / 2, tube["housing_length_m"] / 2)
-        tube_local = Rect(carriage_x - half_t, max(0.0, tube["rail_offset_m"] - cdp / 2),
-                          carriage_x + half_t, f_off + coll_d)
-        tube_rect = transform_rect(tube_local, rail_cx, tube_y, yaw_t)
-        rail_strip = transform_rect(Rect(-rail_len / 2, 0, rail_len / 2,
-                                         tube["rail_offset_m"] + max(tube["rail_size_m"][0], cdp) / 2 + 0.02),
-                                    rail_cx, tube_y, yaw_t)
+        rail_c = focal_reach(tube)
+        rw = tube["rail_size_m"][0]
+        bx, by, _ = tube["carriage_size_m"]
+        coll = collimator_front(tube)
+        console = tube["console"]["reach_m"]
+        rail_rect = area(rail_c - rw / 2, rail_c + rw / 2, rail_v0, rail_v1)
+        split = tube["housing_size_m"][0] / 2
+        head_rect = area(-console, split, v_focal - coll, v_focal + 0.20)                     # tube, collimator, console
+        tube_rect = area(split, rail_c + by / 2, v_focal - bx / 2, v_focal + bx / 2)           # arm, column, carriage
 
-        # beam corridor between the detector face and the collimator
-        face_y = d_face if det_wall == "south" else self.W - d_face
-        focal_y = f_off if tube_wall == "south" else self.W - f_off
-        coll_y = focal_y + (coll_d if tube_wall == "south" else -coll_d)
         hb = eq["beam_corridor_half_width_m"]
-        corridor = Rect(det_x - hb, min(face_y, coll_y), det_x + hb, max(face_y, coll_y))
+        corridor = area(-hb, hb, d_face, v_focal - coll)
 
-        # floor marker: patient stands facing the detector
+        # floor marker: patient stands facing the detector; the body must fit between housing and collimator
         mk = eq["floor_marker"]
         ow, od = mk["outline_size_m"]
-        m_local = Rect(-ow / 2, d_face + e["stand_gap_m"], ow / 2, d_face + e["stand_gap_m"] + od)
-        marker_rect = transform_rect(m_local, det_x, wall_y, yaw_d)
-        if marker_rect.overlaps(tube_rect):
-            raise LayoutError("floor marker overlaps the tube stand")
-        stand_xy = (marker_rect.cx, marker_rect.cy)
+        gap = e["stand_gap_m"]
+        marker_rect = area(-ow / 2, ow / 2, d_face + gap, d_face + gap + od)
+        if d_face + gap + od / 2 + 0.15 > v_focal - coll:
+            raise LayoutError("the patient on the floor marker does not fit in front of the source")
 
-        for name, rect in (("wall_stand", stand_rect), ("tube_stand", tube_rect)):
+        for name, rect in (("wall_stand", stand_rect), ("tube_stand", tube_rect), ("tube_head", head_rect),
+                           ("tube_rail", rail_rect)):
             if not self.in_exam_area(rect) or not self.free(rect):
-                raise LayoutError(f"{name} collides with a door zone or the changing room")
-        self.obstacles += [("wall_stand", stand_rect), ("tube_stand", tube_rect)]
-        self.keepouts += [("beam_corridor", corridor), ("floor_marker", marker_rect.inflate(0.3)),
-                          ("tube_rail", rail_strip)]
-        self.out["equipment"] = {
-            "detector_wall": det_wall, "tube_wall": tube_wall,
-            "wall_stand": {"origin": [det_x, wall_y], "yaw_deg": yaw_d, "footprint": stand_rect.as_list(),
-                           "column_height_m": e["wall_stand_column_height_m"],
-                           "detector_center_height_m": e["detector_center_height_m"], "top_bar": e["top_bar"]},
-            "detector": {"center": [det_x, face_y, e["detector_center_height_m"]],
-                         "normal": [0.0, 1.0 if det_wall == "south" else -1.0, 0.0], "face_offset_m": d_face},
-            "tube_stand": {"origin": [rail_cx, tube_y], "yaw_deg": yaw_t, "rail_length_m": rail_len,
-                           "carriage_x_m": carriage_x, "arm_length_m": arm, "focal_offset_m": f_off,
-                           "column_type": self.spec["tube_column_type"],
-                           "column_height_m": e["tube_column_height_m"], "footprint": tube_rect.as_list(),
-                           "rail_strip": rail_strip.as_list()},
-            "focal_spot": [det_x, focal_y, e["detector_center_height_m"]],
-            "beam_axis": [0.0, 1.0 if focal_y < face_y else -1.0, 0.0],
-            "sid_m": sid, "beam_corridor": corridor.as_list(),
-        }
-        self.out["marker"] = {"outline": marker_rect.as_list(), "stand_point": list(stand_xy),
-                              "yaw_deg": yaw_d, "tape_color": e["tape_color"]}
-        self.det_wall, self.tube_wall, self.det_x = det_wall, tube_wall, det_x
+                raise LayoutError(f"{name} collides with a wall or a door zone")
+        self.obstacles += [("wall_stand", stand_rect), ("tube_stand", tube_rect), ("tube_head", head_rect),
+                           ("tube_rail", rail_rect)]
+        self.keepouts += [("beam_corridor", corridor), ("floor_marker", marker_rect.inflate(0.3))]
 
-    def _lateral_reach(self, d_face, stand_gap) -> float:
-        """Distance along the detector wall from the detector centre to the outer edge of a side-on exam-camera
-        tripod (0 when there are none)."""
+        h = e["detector_center_height_m"]
+        yaw_d = WALL_YAW[det_wall]
+        yaw_t = 90.0 if det_wall == "north" else -90.0    # tube stand +X = beam
+        face_y, focal_y = wall_y + n_y * d_face, wall_y + n_y * v_focal
+        rail_mid = area(rail_c, rail_c, (rail_v0 + rail_v1) / 2, (rail_v0 + rail_v1) / 2)
+        self.out["equipment"] = {
+            "model": "GE HealthCare Definium Pace Select ET", "exam": eq["exam"],
+            "detector_wall": det_wall, "rail_side": "east" if right > 0 else "west",
+            "wall_stand": {"origin": [det_x, wall_y], "yaw_deg": yaw_d, "footprint": stand_rect.as_list(),
+                           "column_height_m": ws["column_height_m"], "detector_center_height_m": h},
+            "detector": {"center": [det_x, face_y, h], "normal": [0.0, n_y, 0.0], "face_offset_m": d_face,
+                         "plane_depth_m": det["plane_depth_m"]},
+            "tube_stand": {"origin": [rail_mid.x0, rail_mid.y0], "yaw_deg": yaw_t, "rail": rail_rect.as_list(),
+                           "carriage_x_m": (rail_v0 + rail_v1) / 2 - v_focal, "footprint": tube_rect.as_list()},
+            "focal_spot": [det_x, focal_y, h], "beam_axis": [0.0, -n_y, 0.0],
+            "sid_m": sid, "beam_corridor": corridor.as_list(),
+            "occluders": self._equipment_boxes(area, d_face, v_focal, rail_c, h),
+        }
+        self.out["marker"] = {"outline": marker_rect.as_list(), "stand_point": [marker_rect.cx, marker_rect.cy],
+                              "yaw_deg": yaw_d, "tape_color": e["tape_color"]}
+        self.det_wall, self.det_x, self.right, self.d_face = det_wall, det_x, right, d_face
+        self.rail_v0, self.rail_c = rail_v0, rail_c
+
+    def _equipment_boxes(self, area, d_face, v_focal, rail_c, h) -> list:
+        """[x0, y0, z0, x1, y1, z1] of the parts that can hide the patient from a camera."""
+        eq = self.cfg["equipment"]
+        ws, det, t = eq["wall_stand"], eq["detector"], eq["tube_stand"]
+        hw, hh, hd = det["housing_size_m"]
+        cw, cd = ws["column_size_m"]
+        col_front = d_face - ws["housing_to_column_m"]
+        tw, td = t["column_size_m"]
+        bx, by, bh = t["carriage_size_m"]
+        hx, hy, hz = t["housing_size_m"]
+        ah, col, con = t["arm_size_m"][1], t["collimator"], t["console"]
+        parts = [((-cw / 2, cw / 2, col_front - cd, col_front), 0.0, ws["column_height_m"]),
+                 ((-hw / 2, hw / 2, d_face - hd, d_face), h - hh / 2, h + hh / 2),
+                 ((rail_c - by / 2, rail_c + by / 2, v_focal - bx / 2, v_focal + bx / 2), 0.0, bh),
+                 ((rail_c - td / 2 - 0.12, rail_c + td / 2, v_focal - tw / 2, v_focal + tw / 2), 0.0, t["height_m"]),
+                 ((hx / 2, rail_c, v_focal - 0.08, v_focal + 0.10), h - ah / 2 - 0.10, h + ah / 2),
+                 ((-hx / 2, hx / 2, v_focal - hy / 2, v_focal + hy / 2), h - hz / 2, h + hz / 2),
+                 ((-col["console_side_m"], col["camera_side_m"] + col["camera_pod_m"][0], v_focal - col["front_m"], v_focal),
+                  h - col["height_m"] / 2, h + col["height_m"] / 2),
+                 ((-con["reach_m"], -hx / 2, v_focal - con["handle_m"][0] / 2, v_focal + con["handle_m"][0] / 2),
+                  h - con["handle_m"][1] / 2, h + con["handle_m"][1] / 2)]
+        out = []
+        for uv, z0, z1 in parts:
+            r = area(*uv)
+            out.append([round(v, 4) for v in (r.x0, r.y0, z0, r.x1, r.y1, z1)])
+        return out
+
+    def _lateral_reach(self) -> float:
+        """Distance along the detector wall from the detector centre to the outer edge of a side-camera tripod."""
         ex = exam_cameras_cfg(self.cfg)
         if not ex:
             return 0.0
         defaults, reach = ex.get("defaults") or {}, 0.0
-        d_stand = stand_gap + self.cfg["equipment"]["floor_marker"]["outline_size_m"][1] / 2
         half = float((ex.get("lateral_search") or {}).get("footprint_m", 0.55)) / 2
         for own in (ex.get("cameras") or {}).values():
             c = {**defaults, **(own or {})}
             if c.get("enabled", True) and c.get("mount") in LATERAL_MOUNTS:
-                r = c["radius_m"]
-                r = max(r) if isinstance(r, (list, tuple)) else float(r)
-                reach = max(reach, math.sqrt(max(r * r - d_stand * d_stand, 0.0)) + half + 0.05)
+                d = c["lateral_m"]
+                reach = max(reach, (max(d) if isinstance(d, (list, tuple)) else float(d)) + half + 0.05)
         return reach
 
     # --- exam camera tripods ----------------------------------------------------------------------
     def exam_camera_stands(self):
-        """Tripods of the lateral exam cameras (cameras.yaml exam_cameras): radius_m (horizontal) from the detector
-        centre, side-on to the patient on the floor marker. A blocked spot (wall, changing room, door zone,
-        beam corridor, walk path) is swung around the detector centre at the same radius."""
+        """Tripods of the side exam cameras (cameras.yaml exam_cameras): lateral_m beside the detector centre and forward_m
+        in front of the housing. A blocked spot (wall, rail, door zone, walk path) is moved further out."""
         ex = exam_cameras_cfg(self.cfg)
         self.out["exam_cameras"] = {}
         if not ex:
             return
         rng = random.Random(f"{self.spec.get('layout_seed', self.spec['seed'])}:{self.spec.get('attempt', 0)}:exam_stands")
         search = ex.get("lateral_search") or {}
-        step = math.radians(float(search.get("angle_step_deg", 10.0)))
-        max_swing = math.radians(float(search.get("max_swing_deg", 80.0)))
+        step, extra = float(search.get("step_m", 0.1)), float(search.get("max_extra_m", 0.6))
         half = float(search.get("footprint_m", 0.55)) / 2
-        cx, cy = self.out["equipment"]["detector"]["center"][:2]
-        n, left = detector_axes(self.out["equipment"])
-        sx, sy = self.out["marker"]["stand_point"]
-        d_stand = (sx - cx) * n[0] + (sy - cy) * n[1]       # detector face -> patient standing line
         defaults = ex.get("defaults") or {}
         for name, own in (ex.get("cameras") or {}).items():
             c = {**defaults, **(own or {})}
             if not c.get("enabled", True) or c.get("mount") not in LATERAL_MOUNTS:
                 continue
-            side = 1.0 if c["mount"].endswith("left") else -1.0
-            radius, height = number(rng, c["radius_m"]), number(rng, c["height_m"])
-            theta0 = math.asin(min(max(d_stand / radius, 0.0), 1.0))   # angle from the detector face plane
-            k_max = int(max_swing / step + 1e-9) if step > 0 else 0
-            thetas = sorted({round(theta0 + k * step, 9) for k in range(-k_max, k_max + 1)
-                             if 0.0 <= theta0 + k * step < math.pi / 2}, key=lambda t: abs(t - theta0))
-            for theta in thetas:
-                px = cx + radius * (side * left[0] * math.cos(theta) + n[0] * math.sin(theta))
-                py = cy + radius * (side * left[1] * math.cos(theta) + n[1] * math.sin(theta))
-                rect = Rect.centered(px, py, 2 * half, 2 * half)
-                key = f"camera_stand_{name}"
-                if not self.in_exam_area(rect) or not self.free(rect, 0.05):
-                    continue
-                if not self.walk_ok(extra=[(key, rect)]):
+            left = c["mount"].endswith("left")
+            lateral, forward, height = number(rng, c["lateral_m"]), number(rng, c["forward_m"]), number(rng, c["height_m"])
+            key = f"camera_stand_{name}"
+            for k in range(int(extra / step + 1e-9) + 1):
+                u = (lateral + k * step) * (-1 if left else 1)
+                at = self.area(u, u, self.d_face + forward, self.d_face + forward)
+                rect = Rect.centered(at.x0, at.y0, 2 * half, 2 * half)
+                if not self.in_exam_area(rect) or not self.free(rect, 0.03) or not self.walk_ok(extra=[(key, rect)]):
                     continue
                 self.obstacles.append((key, rect))
-                swing = math.degrees(theta - theta0)
-                if abs(swing) > 1e-6:
-                    self.notes.append(f"{name}: side-on tripod spot blocked, swung {swing:+.0f} deg around the detector")
+                if k:
+                    self.notes.append(f"{name}: tripod spot blocked, moved {k * step:.2f} m further out")
                 self.out["exam_cameras"][name] = {
-                    "mount": c["mount"], "side": "left" if side > 0 else "right",
-                    "position": [round(px, 4), round(py, 4), round(height, 4)],
-                    "radius_m": round(radius, 4), "height_m": round(height, 4),
-                    "angle_deg": round(math.degrees(theta), 3), "swing_deg": round(swing, 3),
+                    "mount": c["mount"], "side": "left" if left else "right",
+                    "position": [round(at.x0, 4), round(at.y0, 4), round(height, 4)],
+                    "lateral_m": round(abs(u), 4), "forward_m": round(forward, 4), "height_m": round(height, 4),
                     "stand_rect": rect.as_list()}
                 break
             else:
-                raise LayoutError(f"no free tripod spot for exam camera {name} at {radius:.2f} m from the detector")
+                raise LayoutError(f"no free tripod spot for exam camera {name} {lateral:.2f} m beside the detector")
 
     # --- wall segments ---------------------------------------------------------------------------
     def exam_segments(self):
@@ -429,6 +450,16 @@ class _Layout:
                           WallSegment("inner", "x", it.y1, it.x0, it.x1, (0, -1)))}
         door_walls = {"east", "west" if self.out["entrance"]["placed_on"] == "west" else "outer"}
         candidates = [n for n in ("west", "outer", "inner", "east") if n not in door_walls]
+        self.out["changing_room"].update(bench=None, hooks=None, shelf=None, mirror=None, chair=None, monitor=None)
+        mon = room.get("monitor") or {}
+        if mon.get("enabled", True):
+            seg = segs["inner"]
+            w = min(mon["size_m"][0], seg.hi - seg.lo - 0.1)
+            self.out["changing_room"]["monitor"] = {
+                "wall": "inner", "along": (seg.lo + seg.hi) / 2, "coord": seg.coord, "axis": seg.axis, "yaw_deg": seg.yaw,
+                "width_m": w, "height_m": mon["size_m"][1], "z_m": mon["center_height_m"]}
+        if not room.get("furniture", False):
+            return
         zones = [r for _, r in self.annex_keepouts]
         bench = None
         depth = room["bench_depth_m"]
@@ -493,11 +524,19 @@ class _Layout:
         self.out["changing_room"].update(bench=bench, hooks=hooks, shelf=shelf, mirror=mirror, chair=chair)
 
     # --- free / wall props ------------------------------------------------------------------------
-    def _try_place(self, rng, name, size, wall, yaws=None, tries=60, clearance=None):
+    def _try_place(self, rng, name, size, wall, yaws=None, tries=60, clearance=None, spots=()):
         clearance = self.cfg["props"]["clearance_m"] if clearance is None else clearance
         segs = self.exam_segments()
-        for _ in range(tries):
-            if wall:
+        for k in range(len(spots) + tries):
+            if k < len(spots):                                  # configured spots first (props.yaml `place`)
+                spot = spots[k]
+                if "wall" in spot:
+                    seg = next(g for g in segs if g.name == spot["wall"])
+                    yaw, rect = seg.yaw, seg.place(float(spot["along"]), size[0], size[1])
+                else:
+                    yaw = float(spot.get("yaw_deg", 0.0))
+                    rect = Rect.centered(*spot["at"], *footprint_for_yaw(size[0], size[1], yaw))
+            elif wall:
                 seg = rng.choice(segs)
                 yaw = seg.yaw
                 wx, _ = footprint_for_yaw(size[0], size[1], yaw)
@@ -522,6 +561,9 @@ class _Layout:
         self.out["patient_support"] = None
         if kind == "none":
             return
+        if kind == "table":
+            self._pace_table()
+            return
         sup = self.cfg["props"]["patient_support"][kind]
         for size in [sup["size_m"]] + sup.get("alternatives", []):
             placed = self._try_place(rng, kind, size, wall=False, yaws=[0.0, 180.0], tries=120, clearance=0.10)
@@ -532,14 +574,59 @@ class _Layout:
         self.notes.append(f"{kind} does not fit in the exam area: dropped")
         self.dropped.append(kind)
 
+    def _pace_table(self):
+        """PACE ET table on the beam line behind the patient: GE's distance to the wall stand, foot end towards it."""
+        t = self.cfg["equipment"]["table"]
+        length, width = t["size_m"]
+        lo, hi = t["wall_stand_gap_m"]
+        hi = min(hi, self.W - t["end_gap_m"] - length - self.d_face)
+        gap = (lo + hi) / 2
+        rect = self.area(-width / 2, width / 2, self.d_face + gap, self.d_face + gap + length)
+        if hi < lo or not self.in_exam_area(rect) or not self.free(rect) or not self.walk_ok(extra=[("table", rect)]):
+            need = self.d_face + lo + length + t["end_gap_m"]
+            self.notes.append(f"the PACE ET table does not fit (needs {need:.2f} m along the beam and a free walk path): dropped")
+            self.dropped.append("table")
+            return
+        self.obstacles.append(("table", rect))
+        self.out["patient_support"] = {
+            "kind": "table", "rect": rect.as_list(), "center": [rect.cx, rect.cy], "size_m": [length, width, t["height_m"]],
+            "yaw_deg": self.out["equipment"]["tube_stand"]["yaw_deg"], "wall_stand_gap_m": round(gap, 4)}
+
+    def system_cabinet(self):
+        """GE's place for the cabinet: the corner beside the wall stand, behind the end of the rail. The autonomous
+        monitor hangs on the wall above it."""
+        c, eq = self.cfg["equipment"]["cabinet"], self.out["equipment"]
+        eq["cabinet"], eq["monitor"] = None, None
+        w, d, h = c["size_m"]
+        g = c["wall_gap_m"]
+        wall_u = self.L - self.det_x if self.right > 0 else self.det_x
+        u1 = wall_u - g
+        if c.get("enabled", True):
+            rect = self.area(u1 - w, u1, g, g + d)
+            if self.in_exam_area(rect) and self.free(rect, ignore=("floor_marker",)) and \
+                    self.walk_ok(extra=[("system_cabinet", rect)]):      # beside the marker's margin, not on the marker
+                self.obstacles.append(("system_cabinet", rect))
+                eq["cabinet"] = {"rect": rect.as_list(), "center": [rect.cx, rect.cy], "size_m": [w, d, h],
+                                 "yaw_deg": WALL_YAW[self.det_wall]}
+            else:
+                self.notes.append("system cabinet does not fit beside the wall stand: dropped")
+                self.dropped.append("system_cabinet")
+        mon = self.cfg["room"].get("autonomous_monitor") or {}
+        if mon.get("enabled", False):
+            at = self.area(u1 - w / 2, u1 - w / 2, 0.0, 0.0)
+            eq["monitor"] = {"position": [at.x0, at.y0, mon["center_height_m"]], "size_m": list(mon["size_m"]),
+                             "yaw_deg": WALL_YAW[self.det_wall]}
+
     def props(self, rng):
         items_cfg = self.cfg["props"]["items"]
-        order = ["generator_cabinet", "lead_screen", "apron_rack", "chair", "waste_bin", "step_stool"]
+        order = ["lead_screen", "apron_rack", "chair"]
+        fixed = not self.spec.get("layout_randomized", False)
         wanted = sorted(self.spec["props_requested"], key=lambda p: order.index(p["kind"]) if p["kind"] in order else 99)
         placed = []
         for item in wanted:
             icfg = items_cfg[item["kind"]]
-            pos = self._try_place(rng, item["name"], icfg["size_m"], wall=icfg.get("wall", False))
+            pos = self._try_place(rng, item["name"], icfg["size_m"], wall=icfg.get("wall", False),
+                                  spots=(icfg.get("place") or []) if fixed else ())
             if pos is None:
                 self.notes.append(f"{item['name']} could not be placed: dropped")
                 self.dropped.append(item["name"])
@@ -553,15 +640,13 @@ class _Layout:
         if not spec or spec["count"] < 1:
             self.out["cable_runs"] = runs
             return
-        t = self.out["equipment"]["tube_stand"]
-        strip = Rect.from_list(t["rail_strip"])
-        rail_y = t["origin"][1] + (1 if self.tube_wall == "south" else -1) * self.cfg["equipment"]["tube_stand"]["rail_offset_m"]
-        if self.L - strip.x1 > 0.10:
-            runs.append({"type": "floor_cover", "points": [[strip.x1, rail_y], [self.L, rail_y]]})
-        else:
-            lo = self._wall_block_x(self.tube_wall)
-            if strip.x0 - lo > 0.10:
-                runs.append({"type": "floor_cover", "points": [[strip.x0, rail_y], [lo, rail_y]]})
+        cab = self.out["equipment"]["cabinet"]        # from the end of the rail to the cabinet (or the detector wall)
+        end = self.cfg["equipment"]["cabinet"]["wall_gap_m"] + cab["size_m"][1] if cab else 0.0
+        line = self.area(self.rail_c, self.rail_c, end, self.rail_v0)
+        if cab and not cab["rect"][0] <= line.x0 <= cab["rect"][2]:
+            line = self.area(self.rail_c, self.rail_c, 0.0, self.rail_v0)
+        if line.sy > 0.05:
+            runs.append({"type": "floor_cover", "points": [[line.x0, line.y0], [line.x0, line.y1]]})
         if spec["count"] >= 2:
             ws = self.out["equipment"]["wall_stand"]
             fp = Rect.from_list(ws["footprint"])
@@ -585,8 +670,9 @@ class _Layout:
         n = max(1, min(self.spec["panel_count"], int(avail // (sx + 0.3))))
         if n < self.spec["panel_count"]:
             self.notes.append(f"only {n} of {self.spec['panel_count']} ceiling panels fit along the exam area")
-        panels = [{"name": f"Panel_{i + 1:02d}", "center": [x_lo + (i + 0.5) * avail / n, self.W / 2], "size_m": [sx, sy],
-                   "zone": "exam"} for i in range(n)]
+        rows = max(1, min(int(light.get("rows_exam", 1)), int(self.W // (sy + 0.3))))
+        panels = [{"name": f"Panel_{j * n + i + 1:02d}", "center": [x_lo + (i + 0.5) * avail / n, (j + 0.5) * self.W / rows],
+                   "size_m": [sx, sy], "zone": "exam"} for j in range(rows) for i in range(n)]
         it = self.changing_interior
         csz = light["sizes_m"]["2x2"]
         panels.append({"name": "Panel_Changing", "center": [it.cx, it.cy],
@@ -604,6 +690,7 @@ def solve_layout(cfg: dict, spec: dict, rng) -> dict:
         raise LayoutError("walk path connecting door -> floor marker is blocked by the equipment")
     lay.changing_furniture(rng)
     lay.patient_support(rng)
+    lay.system_cabinet()
     lay.props(rng)
     lay.cable_runs()
     lay.lights()

@@ -8,10 +8,11 @@ def test_default_config_is_valid(cfg):
     assert validate(cfg) == []
 
 
-def test_default_footprint_is_17_7_by_8_3_ft(cfg):
+def test_default_footprint_fits_the_complete_machine(cfg):
+    """GE manual, table 2-9 (full function): at least 5.38 m along the beam (= across the room)."""
     length, width = footprint_m(cfg["room"])
-    assert length == pytest.approx(17.7 * 0.3048)
-    assert width == pytest.approx(8.3 * 0.3048)
+    assert length == pytest.approx(20 * 0.3048) and width == pytest.approx(18 * 0.3048)
+    assert width >= 5.38
 
 
 def test_footprint_m_overrides_feet(cfg):
@@ -31,7 +32,9 @@ def test_set_args_parse_yaml_values():
     ("variations.wall_finish", {"marble": 1}, "unknown option"),
     ("variations.count", 0, "count"),
     ("lighting.lux", {"mean": 50, "sd": 10, "min": 100, "max": 1000}, "lighting.lux"),
-    ("equipment.tube_stand.sid_m", [2.4, 2.5], "does not fit"),
+    ("room.footprint_ft", [20, 9], "does not fit"),
+    ("equipment.exam", "knee", "equipment.exam"),
+    ("variations.fixed_layout", {"sofa": 1}, "fixed_layout"),
     ("materials.glare", "blinding", "glare"),
     ("room.footprint_ft", [8, 17], "length"),
 ])
@@ -42,4 +45,4 @@ def test_bad_values_are_rejected(cfg, key, value, needle):
 
 def test_max_sid_fits_default_room(cfg):
     width = footprint_m(cfg["room"])[1]
-    assert cfg["equipment"]["tube_stand"]["sid_m"][0] <= max_sid(cfg["equipment"], width) <= width
+    assert max(cfg["equipment"]["sid_m"].values()) <= max_sid(cfg["equipment"], width) <= width

@@ -1,5 +1,6 @@
 """Room material set: procedural textures for floor / walls / ceiling / decals + UsdPreviewSurface materials."""
 
+from ..paths import resolve_path
 from . import textures
 
 
@@ -45,13 +46,32 @@ def build_room_materials(ctx) -> dict:
     ceil_mat = ctx.looks.make("Ceiling", texture=ctx.tex(cname), roughness=ceil["roughness"])
 
     fin = spec["finish"]
-    ctx.looks.make("EquipBody", color=fin["body_color"], roughness=fin["body_roughness"], clearcoat=fin["clearcoat"])
-    ctx.looks.make("EquipAccent", color=fin["accent_color"], roughness=min(1.0, fin["body_roughness"] + 0.1),
-                   clearcoat=fin["clearcoat"] * 0.5)
+    ctx.looks.make("EquipBody", color=fin["body_color"], roughness=fin["body_roughness"], clearcoat=fin["clearcoat"], linear=True)
+    rough = min(1.0, fin["body_roughness"] + 0.1)
+    for name, key in (("EquipPanel", "panel_color"), ("EquipBase", "base_color"), ("EquipGrip", "grip_color")):
+        ctx.looks.make(name, color=fin[key], roughness=rough, clearcoat=fin["clearcoat"] * 0.5, linear=True)
+    ctx.looks.make("EquipSeam", color=fin["seam_color"], roughness=0.55, linear=True)
+    ctx.looks.make("HoseSleeve", color=fin["hose_color"], roughness=0.85, linear=True)
+    ctx.looks.make("StopRed", color="#c3202b", roughness=0.35, clearcoat=0.4, linear=True)
+    ctx.looks.make("StatusCyan", color="#49c6cf", roughness=0.3, emissive=(0.05, 0.35, 0.38))
+    ctx.looks.make("StatusBlue", color="#3f8fd0", roughness=0.3, emissive=(0.04, 0.16, 0.36))
+    for role, look, draw, emissive in (("console", "ConsoleScreen", textures.console_screen, True),
+                                       ("checkin_screen", "CheckInScreen", textures.checkin_screen, True),
+                                       ("monitor_screen", "MonitorScreen", textures.positioning_screen, True),
+                                       ("vent", "Vent", lambda p: textures.vent(p, fin["body_color"], fin["seam_color"]), False)):
+        files[role] = f"{rid}_{role}.png"
+        draw(tdir / files[role])
+        ctx.looks.make(look, texture=ctx.tex(files[role]), roughness=0.12 if emissive else rough, glow=emissive)
+    brand = ctx.cfg["equipment"].get("branding") or {}
+    if brand.get("enabled", True):
+        files["badge"] = f"{rid}_badge.png"
+        ctx.badge_aspect = textures.badge(tdir / files["badge"], resolve_path(brand["logo"]),
+                                          brand.get("plate_color") or fin["body_color"])
+        ctx.looks.make("Badge", texture=ctx.tex(files["badge"]), roughness=fin["body_roughness"], clearcoat=fin["clearcoat"])
     ctx.looks.make("Metal", color=fin["metal_color"], roughness=fin["metal_roughness"], metallic=1.0)
     det_cfg = ctx.cfg["equipment"]["detector"]
     dname = f"{rid}_detector_front.png"
-    textures.detector_front(tdir / dname, fin["detector_front_color"], det_cfg["housing_size_m"][:2],
+    textures.detector_front(tdir / dname, fin["detector_front_color"], [v - 0.05 for v in det_cfg["housing_size_m"][:2]],
                             det_cfg["active_area_m"], det_cfg.get("aec_chambers", 3), min(res, 1024))
     files["detector_front"] = dname
     ctx.looks.make("DetectorFront", texture=ctx.tex(dname), roughness=fin["body_roughness"], clearcoat=fin["clearcoat"])

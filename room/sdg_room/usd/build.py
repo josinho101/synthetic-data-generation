@@ -11,9 +11,10 @@ from ..placement import Placement, entrance_outward
 from .cameras import build_cameras
 from .context import BuildContext
 from .corridor import build_corridor
-from .equipment import build_floor_marker, build_tube_stand, build_wall_stand
+from .equipment import build_floor_marker
 from .lighting import build_lights
-from .props import build_props
+from .pace_et import build_cabinet, build_table, build_tube_stand, build_wall_stand
+from .props import build_props, build_screen
 from .shell import build_changing_room, build_shell
 from .stage import create_stage, set_custom
 
@@ -48,6 +49,15 @@ def build_room_usd(cfg: dict, spec: dict, room_dir: Path, generator_version: str
     ctx.group(f"{root_path}/Equipment")
     prims["wall_stand"] = build_wall_stand(ctx)
     prims["tube_stand"] = build_tube_stand(ctx)
+    layout = spec["layout"]
+    if (layout.get("patient_support") or {}).get("kind") == "table":
+        prims["table"] = build_table(ctx, layout["patient_support"])
+    if layout["equipment"].get("cabinet"):
+        prims["cabinet"] = build_cabinet(ctx, layout["equipment"]["cabinet"])
+    if layout["equipment"].get("monitor"):
+        mon = layout["equipment"]["monitor"]
+        prims["monitor"] = build_screen(ctx, f"{root_path}/Equipment/AutonomousMonitor", mon["position"], mon["yaw_deg"],
+                                        mon["size_m"], "MonitorScreen", "monitor")
     prims["markers"] = build_floor_marker(ctx)
     prims["props"] = build_props(ctx)
     photometry = room_lighting(spec, cfg)

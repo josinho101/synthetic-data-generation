@@ -66,7 +66,8 @@ The cost is a few ms.
 | turn | **stepping turn**: the baked `turn_*` clip nearest to the turn, same direction, by its measured `turn_deg`, plays at its own speed: the feet step and the body turns inside the clip. The rest of the turn (Δ − `turn_deg`, at most 15° with clips every 30°) goes onto the holder yaw with a smoothstep during the steps. At the clip's end, its turn moves onto the holder and the idle continues at the same stand time. The clip ends on exactly that pose, so there is no crossfade. Then the body stands for the rest of `turn_s` and `settle`; before a projection it may nod. Turns below `isaac.baked_turn_min_deg`, or humans without turn clips, rotate the body on the idle (smoothstep). |
 | arms (pose) | the pose clip's `up` phase stretched over the step's duration (`arms_up_s`); the following `keep_arms` idles run through its `hold` phase (4 s baked, clamped at its end) |
 | arms (down) | the `down` phase over `arms_down_s`, then idle |
-| fov | as usual |
+| detector | stands while detector and tube move to the chest height; arms are kept clear of the parked, moving and final positions |
+| fov | as usual, plus the target in the field (`fov_target.py`): rays from the focal spot stop at the first surface, the lines are redrawn on the body every frame |
 
 **Crossfade.** When the clip changes (idle ↔ walk, idle → pose, pose → idle), the old clip's last state is blended
 out over `baked_crossfade_s`, as a smoothstep linear blend of positions.
@@ -99,7 +100,8 @@ Humans baked without these clips use their single walk cycle, played at the grou
 - **Blinking and gaze** (`Behavior.step`, `FaceLayer`): vertex offsets of the eyelids, lashes and eyeballs, recorded from
   the character's own face rig. They are added to the decoded points, turned with the head, on top of any clip. The eyes
   lead turns and glances, and look straight ahead in an X-ray pose.
-- **Gestures** (`Behavior.gesture`): `glance_left`, `glance_right` and `weight_shift` in waits; `nod` before a projection.
+- **Gestures** (`Behavior.gesture`): those of `behavior.gestures.idle` in waits (`glance_left`, `glance_right`; `weight_shift` is available but off: the feet
+  moved just before a walk); `nod` before a projection.
   A gesture plays only when the wait is long enough, so it does not change the step's duration. None while the arms are in
   a pose.
 - **Random but repeatable:** seeded with the SD number and the human id.

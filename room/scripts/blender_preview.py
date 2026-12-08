@@ -94,7 +94,7 @@ for obj in bpy.data.objects:   # top view: hide the ceiling slab and everything 
         if z_min > H - 0.1:
             obj.hide_render = True
 cam_data.type = "ORTHO"
-cam_data.ortho_scale = max(L, W) + 0.6
+cam_data.ortho_scale = max(L, W * 1280 / 720) + 0.6     # spans the longer image side
 if round(place["yaw_deg"] / 90.0) % 2:     # room length runs along stage Y: portrait image
     scene.render.resolution_x, scene.render.resolution_y = 720, 1280
 cam.location, cam.rotation_euler = Vector(S((L / 2, W / 2, 10.0))), (0.0, 0.0, 0.0)
@@ -105,11 +105,12 @@ if through_cameras:
     for obj in bpy.data.objects:
         obj.hide_render = False
     for cinfo in meta.get("cameras", []):
-        obj = bpy.data.objects.get(cinfo["name"])
+        obj = bpy.data.objects.get(f"{cinfo['name']}_RGB" if cinfo.get("rig") else cinfo["name"])     # rig: colour stream
         if obj is None or obj.type != "CAMERA":
             print(f"camera {cinfo['name']} not imported")
             continue
         scene.camera = obj
-        scene.render.resolution_x, scene.render.resolution_y = cinfo["resolution"]
+        res = ((cinfo.get("streams") or {}).get("color") or cinfo)["resolution"]
+        scene.render.resolution_x, scene.render.resolution_y = res
         scene.render.filepath = f"{prefix}_cam_{cinfo['name']}.png"
         bpy.ops.render.render(write_still=True)

@@ -91,10 +91,10 @@ before it.
 |---|---|
 | arrival | `Model loaded outside the room`, `Model standing outside the entrance` |
 | check-in | `Model started walking into the check-in room`, `Model entered the check-in room`, (`Model standing in the check-in room` if `idle_s.check_in` > 0) |
-| entrance marker | `Model started walking into the X-ray room`, `Model standing on the entrance marker`, `Model idle on the entrance marker` |
-| detector marker | `Model started walking to the detector marker`, `Model reached the detector marker`, `Model turning to face the detector`, `Model standing on the detector marker, facing the detector`, `Model idle on the detector marker` |
+| entrance marker | `Model started walking into the X-ray room`, `Model passed the entrance marker` (with `idle_s.entrance_marker` > 0: `Model standing on …`, `Model idle on the entrance marker`) |
+| detector marker | `Model started walking to the detector marker`, `Model reached the detector marker`, `Model turning to face the detector`, `Model standing on the detector marker, facing the detector`, `Detector and tube moving to the patient's chest height`, `Detector centre at <m> m (patient T7)`, `Detector and tube in position`, `Model idle on the detector marker` |
 | per projection `<P>` | `<P>: Model turning left / right / to face the detector (<label>)`, `<P>: Model moving hands to hands-on-hip / hands-on-head pose`, `<P>: Model in … pose`, `<P>: FOV light ON`, `<P>: FOV light OFF`, `<P>: Model lowering the arms`, `<P>: Model arms down, <label> done` |
-| exit | `Model walking back to the door marker`, `Model standing on the door marker`, `Model idle on the door marker`, `Model started leaving the room`, `Model left the room`, `Model standing outside` |
+| exit | `Model walking back to the door marker`, `Model passed the door marker` (with `idle_s.exit_marker` > 0: `Model standing on …`, `Model idle on the door marker`), `Model started leaving the room`, `Model left the room`, `Model standing outside` |
 
 "started …" events are written when the step starts. "entered / reached / standing / in … pose / done" events are
 written when it has finished. The time between `FOV light ON` and `FOV light OFF` is `poses.timing.fov_on_s`

@@ -145,7 +145,18 @@ def build_changing_room(ctx, materials):
     info = _door(ctx, gp, "Door", "y", door["center"][1], door["width"], door["height"], door["plane"][1], 1,
                  door["hinge"], door["open_angle_deg"], t, materials["door_leaf"], materials["door_frame"])
 
-    # bench
+    if cr.get("monitor"):
+        m = cr["monitor"]
+        x, y = (m["along"], m["coord"]) if m["axis"] == "x" else (m["coord"], m["along"])
+        props_mod.build_screen(ctx, f"{gp}/CheckInMonitor", (x, y, m["z_m"]), m["yaw_deg"], (m["width_m"], m["height_m"]),
+                               "CheckInScreen", "monitor")
+    if cr.get("bench"):
+        _checkin_furniture(ctx, gp, cr)
+    return {"door": info}
+
+
+def _checkin_furniture(ctx, gp, cr):
+    """Bench, coat hooks, gown shelf, mirror, chair (room.changing_room.furniture)."""
     b = cr["bench"]
     r = Rect.from_list(b["rect"])
     bench = ctx.group(f"{gp}/Bench", translate=(r.cx, r.cy, 0), rotate=(0, 0, b["yaw_deg"]), label="bench")
@@ -194,4 +205,3 @@ def build_changing_room(ctx, materials):
         size = ctx.cfg["props"]["items"]["chair"]["size_m"]
         props_mod.build_item(ctx, gp, {"kind": "chair", "name": "Chair", "color": c["color"], "yaw_deg": c["yaw_deg"],
                                        "center": [r.cx, r.cy], "size_m": size})
-    return {"door": info}

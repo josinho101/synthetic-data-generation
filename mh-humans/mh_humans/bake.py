@@ -31,6 +31,7 @@ import json
 import logging
 import math
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -624,11 +625,94 @@ def za_tracks(za_usd: Path, mh_names: list, mh_rest: np.ndarray, mh: np.ndarray)
 
 
 # ----------------------------------------------------------------------------------------------------------- run
+def solve_arm_pose(name: str, skel: dict, poses: dict, timing: dict, psolve: dict, surface_mesh, sk_dir: Path, raw_dir: Path,
+                   face, report: dict) -> dict:
+    """Tracks of one arm pose. face: (rest vertices of the face, rest transform of the head joint) for poses.head_contact;
+    sk_dir holds stand_body.f32. Solved wrist positions / finger angles go to `report`."""
+    from .pose_solve import pose_tracks, solve_pose
+    pose = poses["arm_poses"][name]
+    contact = (psolve.get("head_contact") or {}).get(name)
+    if contact and face is not None:
+        from . import head_contact as hc
+        head_z = float(skel["world_t0"]["head"][2])
+        scale = head_z / float(psolve.get("ref_head_cm", 162.0)) if psolve.get("scale_to_body", True) else 1.0
+        body = np.fromfile(sk_dir / "stand_body.f32", np.float32).reshape(-1, 3)
+        surf = hc.head_surface(skel, face[0], face[1], hc.hair_points(raw_dir, face[0]), contact)
+        bare = {k: v for k, v in pose.items() if k not in ("via", "via_right", "right")}
+        solved = hc.solve(skel, bare, body, surf, contact, lambda q: solve_pose(skel, q, 1.0))
+        via = solve_pose(skel, dict(bare, left=pose["via"]), scale) if pose.get("via") else {}
+        report[name] = solved["report"]
+        return hc.contact_tracks(skel, bare, via, solved, timing, contact, lambda sk, q: solve_pose(sk, q, 1.0))
+    sc = (psolve.get("surface") or {}).get(name)
+    surface = dict(sc, points=surface_mesh) if sc and surface_mesh is not None else None
+    spec = pose_tracks(skel, pose, timing, psolve, surface)
+    if surface:
+        report[name] = surface.get("wrist_cm")
+    return spec
+
+
+def rerecord_poses(hid: str, raw_dir: Path, cfg: dict, ucfg: dict, names: list) -> dict:
+    """Solve and record only some arm poses of a human whose full recording is in raw_dir/bake, and put them in its place
+    there (same character, same rest capture: the vertex order is checked). -> {"seconds", "solve"}."""
+    from .head_contact import finger_joints
+    from .pose_solve import IK_JOINTS, TRACK_JOINTS
+    from .unreal_runner import run_ue_script
+    if not recording_complete(raw_dir):
+        raise RuntimeError(f"{hid}: no complete recording in {raw_dir / 'bake'} (run the whole bake)")
+    t0 = time.time()
+    bdir, pdir = raw_dir / "bake", raw_dir / "bake" / "poses"
+    pdir.mkdir(exist_ok=True)
+    poses, plan = load_poses(cfg), json.loads((bdir / "plan.json").read_text())
+    unknown = [n for n in names if n not in {c["name"] for c in plan if c.get("phases_s")}]
+    if unknown:
+        raise RuntimeError(f"{hid}: no recorded arm pose {unknown}")
+    stand = f"{ucfg.get('package', '/Game/MHChars')}/Bake/{hid}/AS_stand"
+    common = {"name": hid, "package": ucfg.get("package", "/Game/MHChars"), "out": str(pdir), "fps": float(cfg.get("fps", 15)),
+              "wait_ticks": int(cfg.get("wait_ticks", 2)), "ref_wait": int(cfg.get("ref_wait", 30)), "joints": MH_JOINTS}
+    hands = finger_joints("l") + finger_joints("r")
+    run_ue_script("bake_clips.py", dict(common, stage="skeleton", idle=stand, ik_joints=list(dict.fromkeys(IK_JOINTS + hands)),
+                                        local_tracks=TRACK_JOINTS + SPINE_CHAIN + hands),
+                  pdir / "spec_skeleton.json", pdir / "skeleton_meta.json", pdir / "ue_skeleton.log", ucfg,
+                  timeout_s=float(cfg.get("timeout_s", 1800)))
+    skel = json.loads((pdir / "skeleton.json").read_text())
+    timing = dict(poses.get("timing") or {}, hold_s=float(cfg.get("pose_hold_s", 4.0)))
+    surface_mesh = np.concatenate([np.fromfile(f, np.float32).reshape(-1, 3) for f in sorted((bdir / "ref_mesh").glob("*.f32"))
+                                   if f.stem != "Face"])
+    face = (np.fromfile(bdir / "ref" / "Face_ref.f32", np.float32).reshape(-1, 3),
+            json.loads((bdir / "ref" / "joints.json").read_text())["head"])
+    author, clips, solve = {}, [], {}
+    for name in names:
+        spec = solve_arm_pose(name, skel, poses, timing, cfg.get("pose_solve") or {}, surface_mesh, pdir, raw_dir, face, solve)
+        author[name] = {"base": stand, "tracks": spec["tracks"], "dest": f"{common['package']}/Bake/{hid}/AS_{name}",
+                        "anim_fps": skel.get("anim_fps", 30.0)}
+        c = next(c for c in plan if c["name"] == name)
+        c.update(phases_s=spec["phases_s"], end_s=spec["phases_s"]["down"][1])
+        clips.append({k: v for k, v in c.items() if k != "phases_s"})
+    (pdir / "pose_surface.json").write_text(json.dumps(solve, indent=1))
+    run_ue_script("bake_clips.py", dict(common, stage="bake", author=author, clips=clips), pdir / "spec_bake.json",
+                  pdir / "meta.json", pdir / "ue_bake.log", ucfg, timeout_s=float(cfg.get("timeout_s", 1800)))
+    new, meta = json.loads((pdir / "meta.json").read_text()), json.loads((bdir / "meta.json").read_text())
+    if new["vertices"] != meta["vertices"]:
+        raise RuntimeError(f"{hid}: the character changed since the recording ({new['vertices']} / {meta['vertices']} vertices)")
+    for comp in meta["components"]:
+        a, b = (json.loads((d / "ref" / f"{comp}_tris.json").read_text()) for d in (pdir, bdir))
+        if a != b:
+            raise RuntimeError(f"{hid}: {comp} has another vertex order than the recording: run the whole bake")
+    for name in names:
+        shutil.rmtree(bdir / name)
+        shutil.move(str(pdir / name), str(bdir / name))
+        meta["clips"][name] = new["clips"][name]
+    (bdir / "meta.json").write_text(json.dumps(meta, indent=1))
+    (bdir / "plan.json").write_text(json.dumps(plan, indent=1))
+    return {"seconds": round(time.time() - t0, 1), "solve": solve}
+
+
 def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
     """The Unreal part of the bake (needs only the saved Unreal build): skeleton stage -> pose solve -> bake stage.
     Writes raw_dir/bake (recording, plan.json). -> {timings}."""
     from .pose_solve import (IK_JOINTS, TRACK_JOINTS, gesture_tracks, pose_tracks, stand_tracks, turn_tracks,
                              walk_clips)
+    from .head_contact import finger_joints
     from .unreal_runner import run_ue_script
 
     bdir = raw_dir / "bake"
@@ -647,7 +731,9 @@ def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
     if not stand_on and any(c.get("turn") or c.get("walk") or c.get("gesture") for c in plan):
         raise RuntimeError("turn, walk and gesture clips need the stand (bake.yaml stand.enabled)")
     author = {}
-    sk = dict(common, stage="skeleton", idle=cfg["idle_anim"], ik_joints=IK_JOINTS, local_tracks=TRACK_JOINTS)
+    hand_joints = finger_joints("l") + finger_joints("r") if (cfg.get("pose_solve") or {}).get("head_contact") else []
+    sk = dict(common, stage="skeleton", idle=cfg["idle_anim"], ik_joints=list(dict.fromkeys(IK_JOINTS + hand_joints)),
+              local_tracks=TRACK_JOINTS + (SPINE_CHAIN + hand_joints if hand_joints else []))
     surface_mesh = None
     if stand_on:
         # 1a. rest pose + the idle's torso rotations (+ rest surfaces) -> the stand clip
@@ -713,11 +799,10 @@ def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
                                  "dest": f"{common['package']}/Bake/{hid}/AS_{c['name']}",
                                  "anim_fps": skel.get("anim_fps", 30.0), **({"hold": FINGERS} if c.get("walk") else {})}
         elif c.get("author"):
-            sc = (psolve.get("surface") or {}).get(c["name"])
-            surface = dict(sc, points=surface_mesh) if sc and surface_mesh is not None else None
-            spec = pose_tracks(skel, poses["arm_poses"][c["name"]], timing, psolve, surface)
-            if surface:
-                surfaces[c["name"]] = surface.get("wrist_cm")
+            face = None
+            if stand_on and (bdir / "ref_mesh" / "Face.f32").exists():
+                face = (np.fromfile(bdir / "ref_mesh" / "Face.f32", np.float32).reshape(-1, 3), ref["ref_world"]["head"])
+            spec = solve_arm_pose(c["name"], skel, poses, timing, psolve, surface_mesh, bdir, raw_dir, face, surfaces)
             c["phases_s"] = spec["phases_s"]
             author[c["name"]] = {"base": base, "tracks": spec["tracks"],
                                  "dest": f"{common['package']}/Bake/{hid}/AS_{c['name']}",

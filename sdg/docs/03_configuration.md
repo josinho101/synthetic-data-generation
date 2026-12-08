@@ -40,19 +40,22 @@ name, i.e. timestamp) that has at least one finished item is used.
 | `walk_speed_mps` | `null` | `null` = the behavior system's natural speed; else a fixed walking speed |
 | `idle_s.outside` | `2.0` | standing outside after being loaded |
 | `idle_s.check_in` | `0.0` | pause in the check-in room (0 = walk straight through) |
-| `idle_s.entrance_marker` | `2.0` | idle on the entrance marker |
+| `idle_s.entrance_marker` | `0.0` | idle on the entrance marker (0 = walk on without a stop) |
 | `idle_s.detector_marker` | `1.5` | idle on the detector marker, facing the detector, before the first projection |
-| `idle_s.exit_marker` | `1.0` | idle on the door marker on the way out |
+| `idle_s.exit_marker` | `0.0` | idle on the door marker on the way out (0 = no stop) |
 | `idle_s.end` | `1.5` | standing outside at the end |
+| `detector.move` | `true` | detector and tube start at `park_height_m` and move to the patient's T7 when the patient stands at the detector marker; `false` = there from the start |
+| `detector.park_height_m` / `move_s` | `1.55` / `3.0` | parking height of the detector centre, duration of the movement |
 | `task_timeout_s` | `90` | a walk that takes longer is an error (patient stuck) |
 | `arrive_tolerance_m` | `0.25` | a walk that ends further from its target than this is an error |
 | `outside_light.enabled` | `true` | corridor light above the arrival area outside the entrance (a copy of one of the room's ceiling panels: size, intensity, colour temperature) |
 | `outside_light.height_m` / `towards_door_m` / `intensity_scale` | `2.6` / `0.6` / `1.0` | its height, offset from the spawn point towards the door, brightness factor |
 | `fov_light.enabled` | `true` | collimator field light |
-| `fov_light.color` | `[1.0, 0.96, 0.82]` | RGB |
-| `fov_light.intensity` / `exposure` | `60000` / `0.0` | UsdLux RectLight intensity in nits; tune once in Isaac |
-| `fov_light.size_m` | `[0.06, 0.06]` | emitting window |
-| `fov_light.cone_angle_deg` / `cone_softness` | `9.0` / `0.1` | ShapingAPI cone (about 35 × 43 cm at 1.5 m SID) |
+| `fov_light.field_cm`, `intensity`, `color` | `[35, 43]`, `150000`, `[1.0, 0.96, 0.82]` | only for rooms without their own field light |
+| `fov_light.intensity_override` | `null` | brightness of the room's field light for this run |
+| `fov_light.target.enabled` | `true` | crosshair, centre ring and laser line in the lit field (Unreal-baked humans) |
+| `fov_light.target.line_cm` / `ring_cm` / `color` | `0.45` / `5.0` / near black | line width, ring radius at the SID (0 = none), colour |
+| `fov_light.target.laser`, `laser_line_cm`, `laser_color`, `laser_width_share`, `laser_offset_cm` | `true`, `0.25`, red, `1.25`, `0.8` | red horizontal line: width, colour, length relative to the field, height above the centre |
 
 ## 3.3 `poses.yaml`
 

@@ -17,7 +17,7 @@ A new in-memory stage (Z up, meters) is created for every visit:
 
 | Prim | Built by | What |
 |---|---|---|
-| `/World/Room` | `compose_scene.compose_into()` | reference to `<room>.usd`. `WallStand/Carriage` and the tube arm are set to the patient's **T7 height**, clamped to the travel limits. D455 Top/Front cameras move with them |
+| `/World/Room` | `compose_scene.compose_into()` | reference to `<room>.usd`. `WallStand/Carriage` and the tube arm start at the parking height and move to the patient's **T7 height** once the patient stands in front of them (`sequence.yaml → detector`), clamped to the travel limits. D455 Top/Front cameras move with them |
 | `/World/HumanMotionLibrary` | payload of `isaac.motion_library` | NVIDIA's human motions (walk, turn, idle, …) |
 | `/World/Patients/<id>` | payload of `<human>.usd` | the patient, placed at the start point and facing the door **before Play**, so the agent is created there |
 | `/World/NavMeshVolume` | `CreateNavMeshVolumeCommand` | include volume = room bounds + `navmesh.margin_m`, height `navmesh.height_m` |
@@ -194,7 +194,7 @@ light's brightness for a run. The description below is the earlier sdg-only ligh
   `anchors.stage.beam_axis`.
 * `ShapingAPI` cone (9° half-angle by default) gives a field of about 35 × 43 cm at 1.5 m SID.
 * The light is created invisible and made visible only between `FOV light ON` and `FOV light OFF` (`fov_on_s`, 1 s).
-* Because it is a child of TubeHead, it moves with the tube when the tube is set to the patient's T7 height.
+* Because it is a child of TubeHead, it moves with the tube when the tube goes to the patient's T7 height.
 
 ## 5.8 Time
 

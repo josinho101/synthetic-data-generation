@@ -14,10 +14,10 @@ It plays an **X-ray exam visit live in Isaac Sim**, one human in one room at a t
 |---|---|---|
 | 1 | arrival | is loaded **outside the room**, 1.5 m in front of the entrance door, and stands idle |
 | 2 | check-in | walks through the entrance into the **check-in room** |
-| 3 | entrance marker | walks through the connecting door into the **X-ray room** and stands idle on the **entrance marker** |
-| 4 | detector marker | walks to the **detector marker**, turns to face the detector and stands idle |
+| 3 | entrance marker | walks on through the connecting door into the **X-ray room** and over the **entrance marker**, without a stop |
+| 4 | detector marker | reaches the **detector marker** and turns to face the detector; detector and tube move to the patient's chest height |
 | 5 | projections | for each projection: turns, raises the arms into the pose, the **FOV light** is on for 1 s and then off, and the arms go down |
-| 6 | exit | walks back to the **door (entrance) marker**, then leaves through the check-in room to the start point outside |
+| 6 | exit | walks back over the **door (entrance) marker** and leaves, without a stop, through the check-in room to the start point outside |
 
 Default projections (chest), all configurable:
 
@@ -63,6 +63,7 @@ This stage captures no images or frames.
 | `scripts/run_pipeline.py` | CLI: arguments → config overrides → `run_pipeline` |
 | `sdg_xray/config.py` | loads `configs/*.yaml`, `--set` overrides, validation |
 | `sdg_xray/sources.py` | finds the humans / rooms run (latest or configured) and selects ids |
+| `sdg_xray/fov_target.py` | crosshair, ring and laser line of the light field, projected onto the patient |
 | `sdg_xray/visit.py` | room anchors → visit plan (steps); T7 (detector) height |
 | `sdg_xray/pose_clips.py` | arm poses → custom-action clips on the motion library skeleton (two-bone IK, blend in / hold / blend out) |
 | `sdg_xray/pipeline.py` | orchestration: jobs, SD numbering, job file, launch, final status |

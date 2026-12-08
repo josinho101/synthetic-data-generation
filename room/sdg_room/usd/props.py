@@ -1,5 +1,4 @@
-"""Clutter and optional elements: chairs, lead-apron rack, lead screen, cabinet, bin, stool, table, stretcher,
-cable runs. Local frame of every item: origin = centre of its floor footprint, +Y = its front (away from a wall)."""
+"""Clutter and optional elements: chairs, lead-apron rack, lead screen, stretcher, cable runs, wall screens. Local frame of every item: origin = centre of its floor footprint, +Y = its front (away from a wall)."""
 
 import math
 
@@ -7,17 +6,19 @@ from ..layout.geometry import Rect
 from .stage import safe_name
 
 LABELS = {"chair": "chair", "apron_rack": "lead_apron", "lead_screen": "lead_screen",
-          "generator_cabinet": "cabinet", "waste_bin": "waste_bin", "step_stool": "step_stool",
-          "table": "table", "stretcher": "stretcher"}
+          "stretcher": "stretcher"}
 
 
 def _chair(ctx, p, sx, sy, sz, color):
-    seat, metal = ctx.looks.color(color, 0.55, clearcoat=0.2), ctx.looks.get("Metal")
-    seat_h = 0.46
-    ctx.box(p, "Seat", (sx, sy * 0.9, 0.05), (0, 0.02, seat_h), seat)
-    ctx.box(p, "Back", (sx, 0.04, sz - seat_h - 0.05), (0, -sy / 2 + 0.03, (sz + seat_h) / 2 + 0.02), seat)
-    for k, (x, y) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
-        ctx.cyl(p, f"Leg{k}", 0.012, seat_h - 0.025, "z", (x * (sx / 2 - 0.03), y * (sy / 2 - 0.04), (seat_h - 0.025) / 2), metal)
+    """Upholstered visitor chair on a tubular steel frame."""
+    seat, metal = ctx.looks.color(color, 0.75), ctx.looks.get("Metal")
+    seat_h, w = 0.46, sx - 0.05
+    ctx.rbox(p, "Seat", (w, sy * 0.86, 0.065), (0, 0.025, seat_h - 0.005), seat, 0.025)
+    ctx.rbox(p, "Back", (w, 0.055, sz - seat_h - 0.13), (0, -sy / 2 + 0.05, (sz + seat_h + 0.10) / 2 - 0.005), seat, 0.025)
+    for k, x in enumerate((-sx / 2 + 0.013, sx / 2 - 0.013)):
+        ctx.cyl(p, f"LegBack{k}", 0.012, sz - 0.08, "z", (x, -sy / 2 + 0.05, (sz - 0.08) / 2), metal)
+        ctx.cyl(p, f"LegFront{k}", 0.012, seat_h - 0.02, "z", (x, sy / 2 - 0.04, (seat_h - 0.02) / 2), metal)
+        ctx.cyl(p, f"SideBar{k}", 0.010, sy - 0.10, "y", (x, 0.0, seat_h - 0.03), metal, collide=False)
 
 
 def _apron_rack(ctx, p, sx, sy, sz, color, aprons):
@@ -50,35 +51,16 @@ def _lead_screen(ctx, p, sx, sy, sz, color):
         ctx.box(p, f"FrameSide{k}", (0.06, 0.06, 0.45), (x, 0, sz - 0.25), body)
 
 
-def _cabinet(ctx, p, sx, sy, sz, color):
-    body = ctx.looks.color(color, 0.45, clearcoat=0.3)
-    accent = ctx.looks.get("EquipAccent")
-    ctx.box(p, "Body", (sx, sy, sz), (0, 0, sz / 2), body)
-    ctx.box(p, "FrontPanel", (sx - 0.08, 0.01, sz - 0.4), (0, sy / 2 + 0.005, sz / 2 - 0.05), accent, collide=False)
-    ctx.box(p, "Display", (0.2, 0.012, 0.12), (0, sy / 2 + 0.006, sz - 0.15), ctx.looks.color("#1b2a33", 0.1), collide=False)
-
-
-def _waste_bin(ctx, p, sx, sy, sz, color):
-    body = ctx.looks.color(color, 0.5)
-    ctx.cyl(p, "Body", sx / 2, sz - 0.02, "z", (0, 0, (sz - 0.02) / 2), body)
-    ctx.cyl(p, "Lid", sx / 2 + 0.01, 0.02, "z", (0, 0, sz - 0.01), body)
-
-
-def _step_stool(ctx, p, sx, sy, sz, color):
-    body, tread = ctx.looks.color(color, 0.4, metallic=0.3), ctx.looks.color("#2b2b2b", 0.8)
-    ctx.box(p, "Lower", (sx, sy, sz / 2), (0, 0, sz / 4), body)
-    ctx.box(p, "Upper", (sx, sy / 2, sz / 2), (0, -sy / 4, sz * 0.75), body)
-    ctx.box(p, "TreadLow", (sx - 0.04, sy / 2 - 0.04, 0.006), (0, sy / 4, sz / 2 + 0.003), tread, collide=False)
-    ctx.box(p, "TreadHigh", (sx - 0.04, sy / 2 - 0.04, 0.006), (0, -sy / 4, sz + 0.003), tread, collide=False)
-
-
-def _table(ctx, p, sx, sy, sz, color, pad_color):
-    body, pad = ctx.looks.color(color, 0.4, clearcoat=0.3), ctx.looks.color(pad_color, 0.7)
-    accent = ctx.looks.get("EquipAccent")
-    ctx.box(p, "Base", (0.70, 0.50, 0.08), (0, 0, 0.04), accent)
-    ctx.box(p, "Pedestal", (0.45, 0.35, sz - 0.18), (0, 0, 0.08 + (sz - 0.18) / 2), body)
-    ctx.box(p, "Top", (sx, sy, 0.06), (0, 0, sz - 0.07), body)
-    ctx.box(p, "Pad", (sx - 0.04, sy - 0.06, 0.04), (0, 0, sz - 0.02), pad)
+def build_screen(ctx, path, position, yaw_deg, size, look, label):
+    """Flat wall screen: `position` = screen centre on the wall, +Y away from the wall."""
+    grp = ctx.group(path, translate=position, rotate=(0, 0, yaw_deg), label=label)
+    p = str(grp.GetPath())
+    w, h = size
+    dark = ctx.looks.color("#17191d", 0.3, clearcoat=0.3)
+    ctx.box(p, "WallPlate", (min(0.2, w * 0.4), 0.03, min(0.2, h * 0.5)), (0, 0.015, 0), dark, collide=False)
+    ctx.rbox(p, "Body", (w, 0.030, h), (0, 0.045, 0), dark, 0.006)
+    ctx.box(p, "Screen", (w - 0.018, 0.002, h - 0.018), (0, 0.0605, 0), ctx.looks.get(look), uv="fit", collide=False)
+    return p
 
 
 def _stretcher(ctx, p, sx, sy, sz, color, pad_color):
@@ -99,8 +81,7 @@ def _stretcher(ctx, p, sx, sy, sz, color, pad_color):
     ctx.cyl(p, "PushBar", 0.015, sy - 0.1, "y", (-sx / 2 + 0.02, 0, deck + 0.35), metal)
 
 
-_BUILDERS = {"chair": _chair, "lead_screen": _lead_screen, "generator_cabinet": _cabinet, "waste_bin": _waste_bin,
-             "step_stool": _step_stool}
+_BUILDERS = {"chair": _chair, "lead_screen": _lead_screen}
 
 
 def build_item(ctx, parent, item):
@@ -113,11 +94,11 @@ def build_item(ctx, parent, item):
     p = str(grp.GetPath())
     if kind == "apron_rack":
         _apron_rack(ctx, p, sx, sy, sz, item["color"], item.get("aprons", []))
-    elif kind in ("table", "stretcher"):
-        (_table if kind == "table" else _stretcher)(ctx, p, sx, sy, sz, item["color"], item["pad_color"])
+    elif kind == "stretcher":
+        _stretcher(ctx, p, sx, sy, sz, item["color"], item["pad_color"])
     else:
         _BUILDERS[kind](ctx, p, sx, sy, sz, item["color"])
-    if kind not in ("apron_rack", "generator_cabinet"):
+    if kind != "apron_rack":
         ctx.rigid(grp.GetPrim())
     return p
 
@@ -127,7 +108,7 @@ def build_props(ctx):
     grp = ctx.group(f"{ctx.root}/Props")
     gp = str(grp.GetPath())
     paths = {}
-    if lay.get("patient_support"):
+    if (lay.get("patient_support") or {}).get("kind") == "stretcher":     # the table belongs to the machine (pace_et.py)
         sup = dict(lay["patient_support"])
         sup["name"] = sup["kind"]
         paths[sup["kind"]] = build_item(ctx, gp, sup)
@@ -148,6 +129,6 @@ def build_props(ctx):
                     (0, 0, pcfg["cover_height_m"] / 2), mat)
         else:
             r = Rect.from_list(run["rect"])
-            ctx.box(str(g.GetPath()), "Conduit", (r.sx, r.sy, H), (r.cx, r.cy, H / 2), mat)
+            ctx.box(str(g.GetPath()), "Conduit", (r.sx, r.sy, H), (r.cx, r.cy, H / 2), ctx.looks.color(pcfg["conduit_color"], 0.5))
         paths[name] = str(g.GetPath())
     return paths

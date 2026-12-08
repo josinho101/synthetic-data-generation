@@ -2,7 +2,7 @@
 
 Real collimators project a lit rectangle (the field the X-rays will cover) onto the patient. RTX's spotlight cone on
 area lights does not produce that, so the light carries a generated IES (LM-63) profile: full intensity inside the
-field's half-angles atan(field / 2 / SID), soft edge `edge_deg`, zero outside. It is created invisible (switched on
+field's half-angles atan(field / 2 / distance from the light to the detector), soft edge `edge_deg`, zero outside. It is created invisible (switched on
 by the patient pipeline during an exposure) and moves with the tube head.
 """
 
@@ -43,14 +43,16 @@ def build_fov_light(ctx, collimator_path: str, front_y: float, sid_m: float):
     if not cfg.get("enabled", True):
         return None
     width_m, height_m = (float(v) / 100.0 for v in cfg.get("field_cm", [35.0, 43.0]))
-    half_w = math.degrees(math.atan(width_m / 2 / sid_m))
-    half_h = math.degrees(math.atan(height_m / 2 / sid_m))
+    offset = front_y + float(cfg.get("offset_m", 0.03))          # the light sits in front of the focal spot: its field must
+    reach = sid_m - offset                                        # have the full size at the detector, not at its own SID
+    half_w = math.degrees(math.atan(width_m / 2 / reach))
+    half_h = math.degrees(math.atan(height_m / 2 / reach))
     ctx.texture_dir.mkdir(parents=True, exist_ok=True)
     ies_name = "fov_field.ies"
     write_rect_ies(ctx.texture_dir / ies_name, half_w, half_h, edge_deg=float(cfg.get("edge_deg", 0.4)))
     light = UsdLux.DiskLight.Define(ctx.stage, f"{collimator_path}/FOVLight")
     xf = UsdGeom.Xformable(light)
-    xf.AddTranslateOp().Set(Gf.Vec3d(0.0, front_y + float(cfg.get("offset_m", 0.03)), 0.0))
+    xf.AddTranslateOp().Set(Gf.Vec3d(0.0, offset, 0.0))
     xf.AddRotateXOp().Set(90.0)                       # DiskLight emits along -Z -> along the beam (+Y)
     light.CreateRadiusAttr().Set(float(cfg.get("radius_m", 0.01)))
     light.CreateIntensityAttr().Set(float(cfg.get("intensity", 200000.0)))

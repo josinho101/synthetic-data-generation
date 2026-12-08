@@ -38,22 +38,23 @@ Room frame:
 * "Left/right" detector side = looking into the room from the entrance end (+X): left = north wall
   (y = width), right = south wall (y = 0).
 
-Plan view (north corner check-in room, detector on the south wall):
+Plan view (default room: check-in room in the south corner, detector on the north wall):
 
 ```
-            corridor
-   ┌──────────────┬───────────────────────────────────────────────────────┐ north (y = W)
-   │  CHECK-IN    │                     tube rail ═════════                │
- E ▯  bench       ▯ C  [entrance           TUBE + Front camera             │
-   │  (x < 0)     │     marker]                     │ beam                 │
-   └──────────────┤                                 │                      │
-                  │      Right ○ ←── 1.4 m ──→ [marker] ←── 1.4 m ──→ ○ Left
-                  │                [DETECTOR] Top camera (0.2 m out, looks down)
-                  └───────────────────────────────────────────────────────┘ south (y = 0)
-                  x = 0                                                    x = L
+ x = 0                                                                       x = L
+   ┌──────────────────────────────────────────────────────────────────────────┐ north (y = W)
+   │ lead screen   chairs                    [WALL STAND]       [cabinet]      │
+   │                                              Top                          │
+   │                           Left ○ ← 1.4 m → [marker] ← 1.4 m → ○ Right     │
+   │ aprons                                        ↑ beam        ║             │
+   │                                         Front + SOURCE ─────╫ column      │
+   │                                          ┌─────────┐        ║ rail        │
+   └──────────────┐                           │  TABLE  │        ║             │
+   ┌─CHECK-IN─────┤                           │         │                      │
+ E ▯  (x < 0)     ▯ C [entrance marker]       └─────────┘                      │
+   └──────────────┴───────────────────────────────────────────────────────────┘ south (y = 0)
  E = entrance (outer door of the check-in room, from the corridor)   C = connecting door
- Front / Left / Right / Top = RealSense_D455_Front / _Left / _Right / _Top (left / right = the patient's,
- facing the detector)
+ Front / Left / Right / Top = RealSense_D455_* (left / right = the patient's, facing the detector)
 ```
 
 ## 1.3 Layout order and rules
@@ -70,39 +71,31 @@ check-in room is the only way into the X-ray room.
    side wall (in line with the X-ray room's north / south wall), by `entrance_wall` weight, falling
    back to the other wall when it does not fit. A sampled width wider than the wall allows is narrowed,
    down to `entrance.min_width_m` (noted in `layout_notes`). It swings out into the corridor.
-3. **Wall stand** on the detector wall. That is the long wall **opposite the check-in room**
-   (`wall_stand.wall: opposite_checkin`), at the **far end** from the connecting door
-   (`wall_stand.placement: far_end`). The patient walks in along the free side, and neither the stand
-   nor the exam-camera tripods are in the way; the free stretch near the door takes the table or
-   stretcher. The stand is kept `x_margin_m` from the end walls and, with side exam cameras, one tripod
-   reach (about 1.6 m) from them so both tripods fit at 1.4 m. `wall: sampled` / `placement: random`
-   restore the old behaviour (side by `detector_side` weight, position sampled along the wall).
-4. **Tube stand** on the opposite wall. The rail length is clipped to the free wall, and its centre
-   is shifted so the carriage reaches the stand position. Arm length = width − detector face offset
-   − SID − rail/column/housing offsets (≥ `arm_min_length_m`). The SID range is clipped to what fits.
-5. **Floor marker** centred on the detector, `stand_gap_m` in front of its face. **Entrance marker**
-   `entrance_marker.distance_from_door_m` inside the connecting door (where the patient enters the
-   X-ray room), facing into the room (inside the door clearance zone, so no prop is placed on it).
-   **Exam-camera tripods** (`cameras.exam_cameras`, `RealSense_D455_Left` / `RealSense_D455_Right`): `radius_m`
-   (1.4 m) from the detector centre, side-on to the patient on the floor marker (on the patient's
-   left / right when facing the detector). If the spot leaves the room, hits a door zone, the beam
-   corridor or another object, or blocks the walk, it swings around the detector centre at the same
-   radius (`lateral_search`). If no spot works, the room is resampled. Tripods are floor obstacles.
+3. **Wall stand** on the long wall **opposite the check-in room** (`wall_stand.wall: opposite_checkin`), at the **far end**
+   from the connecting door (`placement: far_end`), as far as the rail and the side-camera tripods allow. Its back
+   keeps GE's 204 mm to the wall.
+4. **Tube stand**: the rail runs **parallel to the beam** at the right of a patient facing the detector, its rear side
+   1.028 m from the beam line, at least 0.42 m from the wall. The column stands at the SID of `equipment.exam`; every SID
+   in `equipment.sid_m` lies inside the 2.09 m rail travel. The SID counts to the image plane, 5.8 cm behind the
+   housing front (`detector.plane_depth_m`).
+5. **Floor marker** centred on the detector, `stand_gap_m` in front of the housing. **Entrance marker**
+   `entrance_marker.distance_from_door_m` inside the connecting door, facing into the room.
+   **Exam-camera tripods** (`RealSense_D455_Left` / `_Right`): `lateral_m` beside the detector centre and `forward_m` in
+   front of the housing. A blocked tripod moves further out (`lateral_search`); if no spot works, the room is resampled.
 6. **Keep-out zones** (no objects, walking allowed): beam corridor between the detector face and the
-   collimator (`beam_corridor_half_width_m`), door swings and door clearances, marker + 0.3 m,
-   tube rail strip.
-7. **Check-in room furniture**: bench on a wall without a door, clear of a 0.3 m strip in front of
-   each door (shortened if needed), hooks above the bench, shelf and mirror on other walls, optional
-   chair. A walk check inside the check-in room (entrance → connecting door) must still pass.
-8. **Table / stretcher** (free-standing, along x), then the **props** in order: generator cabinet,
-   lead screen, apron rack, chairs, waste bin, step stool. Wall items stand flush against a wall face.
-   An item that does not fit after 60 tries is **dropped** and listed in `<id>.json → props_dropped`.
+   collimator (`beam_corridor_half_width_m`), door swings and door clearances, marker + 0.3 m.
+7. **Check-in room**: monitor on the wall. With `room.changing_room.furniture: true` also a bench, hooks, shelf, mirror
+   and chair, clear of both doors.
+8. **Table** on the beam line, at the middle of GE's 2.14–2.285 m range to the wall stand; dropped when the room is
+   narrower than about 5.38 m. (A stretcher goes wherever it fits.) Then the **system cabinet** in the corner beside the
+   wall stand and the **props**: lead screen, apron rack, chairs, first at their configured `place`, then searched. An item
+   that does not fit is **dropped** and listed in `<id>.json → props_dropped`.
 9. **Walk check** after every placement: on a 5 cm grid with obstacles grown by `agent_radius_m`, a
    breadth-first search from just inside the connecting door must reach the floor marker. The
    check-in room has its own check, from the entrance to the connecting door.
-10. **Cable runs**: a floor cable cover from the rail end to the end wall, and a wall conduit next to
+10. **Cable runs**: a floor cable cover from the rail end to the system cabinet, and a wall conduit next to
     the wall stand.
-11. **Ceiling panels**: one row along the whole X-ray room (as many as fit) and one 2×2 panel in the check-in room.
+11. **Ceiling panels**: `rows_exam` rows of `count_exam` panels over the X-ray room and one 2×2 panel in the check-in room.
 12. **Cameras** (`layout/cameras.py`, own random stream, so changing camera settings never changes the room):
     * `far_wall_left/right`: the east wall (opposite the connecting door), `wall_offset_m` off the
       wall and `ceiling_gap_m` below the ceiling. Left/right is as seen from the connecting door.
@@ -110,9 +103,11 @@ check-in room is the only way into the X-ray room.
       1. It samples the patient's actions: standing on the marker (6 heights + arms), the grid path
          connecting door → marker (hips, head and feet every 0.4 m), lying on the table or
          stretcher, and the exam floor.
-      2. It tries mount positions every 0.1 m from the camera's corner to the middle of the wall.
+      2. It tries mount positions every 0.1 m near the camera's corner: along the far wall (`search_fraction`) and, for
+         `CeilingCam_FarRight`, along the side wall (`search_side_wall_m`), because the tube column hides the patient
+         from the corner itself.
       3. At each position it aims at the angular centre of the points and takes the longest lens
-         (6.5–18 mm) that frames them.
+         (8–18 mm) that frames them.
       4. It counts the points that are in frame and not hidden behind 3-D boxes of the stands,
          props and exam-camera heads, and picks the best-scoring position.
       * The union of both cameras must reach `coverage.required` (marker 100 %, walking body 95 %,
@@ -123,20 +118,18 @@ check-in room is the only way into the X-ray room.
 13. **Exam cameras** (Intel RealSense D455 RGB-D; `solve_exam_cameras`, own random stream). They record
     the patient's X-ray poses in the later patient pipeline:
     * `RealSense_D455_Left` / `RealSense_D455_Right`: on their tripods, lens at 1.0 m, **portrait** (upright camera, tall
-      image, 87° vertical: feet to head side-on), aimed at the centre of the patient movement zone (marker outline +
-      `movement_margin_m`, floor to `body_height_m`).
-    * `RealSense_D455_Front`: centred on the beam line just above the front of the collimator (`offset_m` in the
-      tube-head frame), portrait, looking along the beam at the patient, tilted `tilt_deg` (10°) below
-      horizontal. At that tilt the lower legs / feet fall below the frame (its own `min_movement_coverage` 0.6).
-    * `RealSense_D455_Top`: post on the detector housing top (`rise_m`) with an arm reaching `extension_m` (0.2 m)
-      out from the detector face; landscape, it looks down at the patient (aimed at the floor centre of the movement zone, image
-      width along the detector wall).
+      image, 87° vertical: feet to head), looking parallel to the detector (`yaw_deg: 0`, no tilt).
+    * `RealSense_D455_Front`: in the camera pod on the right side of the source, `offset_m` [0.134, 0.242, 0.0115] from the
+      focal spot, portrait, turned `yaw_deg` 6° towards the beam. It is 1.50 m from the housing at SID 1.80 m (chest) and
+      0.70 m at SID 1.00 m (spine). At the spine SID it is only about 0.2 m from the axis of a patient on the floor marker
+      and sees part of the body (reported as a warning).
+    * `RealSense_D455_Top`: arm on top of the wall-stand column, 0.2 m in front of the housing, lens at 2.40 m; landscape,
+      looking down. It does not move with the detector.
     * Every exam camera's USD `focusDistance` is the distance to its patient aim point (`focus_distance_m`),
       `fStop` 0. Each has two camera prims named `<rig>_RGB` and `<rig>_Depth`.
     * Each camera records `movement_coverage` (the fraction of movement-zone points in frame). A value
       below `min_movement_coverage` is a warning. A patient closer than the D455 minimum depth (0.6 m)
-      is expected for `RealSense_D455_Top` (a tall patient's head) and is reported as a note plus
-      `within_depth_range: false`.
+      is reported as a note plus `within_depth_range: false`.
 
 ## 1.4 Fixed or randomized layout
 
@@ -144,12 +137,14 @@ check-in room is the only way into the X-ray room.
 
 | | `false` (default) | `true` |
 |---|---|---|
-| layout: room height, check-in room size / corner, doors (size, position, swing angle), detector side / height, SID, tube column, table / stretcher, props and their positions, light panels, all camera poses | one fixed layout for every room (`layout_seed`, null = `seed`) | sampled per room |
-| appearance: wall finish + colour, floor material + colour, door / equipment / tape / bench / gown / table colours, CCT, lux | sampled per room | sampled per room |
+| layout: room height, check-in room size / corner, doors (size, position, swing angle), detector side / height, table / stretcher, props and their positions, light panels, all camera poses | one fixed layout for every room (`fixed_layout`) | sampled per room |
+| appearance: wall finish + colour, floor material + colour, door / equipment / tape colours, CCT, lux, lighting type, contrast | sampled per room | sampled per room |
 
 The sampler draws the two groups from separate random streams (`layout_spec` and `spec`). With a
 fixed layout, every room replays the same layout stream, and the first accepted layout attempt is
-reused, so each room costs one layout solve. A different `layout_seed` gives another fixed layout.
+reused, so each room costs one layout solve. `variations.fixed_layout` then replaces the door, check-in room and
+equipment values, so changing other settings does not reshuffle the room. With `fixed_layout: null` the layout comes
+from `layout_seed`.
 
 ## 1.5 Distributions
 
@@ -157,7 +152,5 @@ Categorical choices are independent weighted draws. They are not exact quotas as
 mpfb-humans, because layout rejections would break quotas. For small counts (e.g. 3 rooms) the
 achieved shares therefore differ from the weights; `summary.json` shows configured vs achieved.
 Two rules shift the shares slightly: a room is resampled when its layout fails, and the entrance
-falls back to the check-in room's other wall when it does not fit. With the detector at the far end,
-a requested table or stretcher fits in the free stretch near the door in nearly all rooms (a dropped
-one is noted in `layout_notes`; `rooms.csv → support_placed`). With a fixed layout all shares are of
+falls back to the check-in room's other wall when it does not fit. With a fixed layout all shares are of
 the single layout, except the appearance choices.

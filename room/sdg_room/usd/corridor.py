@@ -47,7 +47,7 @@ def build_corridor(ctx, materials, photometry: dict):
     if lcfg.get("enabled", True):
         sx, sy = lcfg.get("size_m", [1.2192, 0.6096])
         height = float(lcfg.get("height_m", spec["ceiling_height_m"]))
-        exam_nits = photometry["exam"]["luminance_nits"]
+        exam_nits = photometry["exam"]["all_panels_nits"]
         lg = ctx.group(f"{gp}/Light", translate=((x0 + x1) / 2, (y0 + y1) / 2, height), label="light_panel")
         light = UsdLux.RectLight.Define(ctx.stage, f"{lg.GetPath()}/RectLight")     # emits along -Z (down)
         light.CreateWidthAttr().Set(float(sx))

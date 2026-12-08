@@ -3,7 +3,8 @@
 Started by scripts/run_pipeline.py with a job file:   <isaac>/python.sh isaac/run_exam.py --job job.json
 
 Per visit (one human, one room, one exam) a new in-memory stage is built (nothing is saved):
-  /World/Room                   room reference; detector + tube at the patient's T7 height (room/isaac/compose_scene.py)
+  /World/Room                   room reference; detector + tube parked, then moved to the patient's T7 height
+                                (sequence.yaml detector, room/isaac/compose_scene.py)
   /World/HumanMotionLibrary     NVIDIA human motion library (omni.anim.behavior)
   /World/Patients/<id>          the synthetic human (payload) at the start point, an identity joint "SkelOrigin" at the
                                 top of its skeleton, BehaviorAgentAPI + retarget tags and axes of its rig
@@ -93,9 +94,9 @@ from omni.anim.navigation.core.scripts.command import NAVMESH_VOLUME_INCLUDE, Cr
 from omni.anim.navigation.schema import NAV_MESH_EXCLUDE_API  # noqa: E402
 from omni.anim.retarget.core.scripts.rig import RetargetRig  # noqa: E402
 from omni.anim.retarget.core.scripts.utils import set_forward_axis, set_up_axis  # noqa: E402
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdSkel, Vt  # noqa: E402
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade, UsdSkel, Vt  # noqa: E402
 
-from sdg_xray import annotations, clothing, coco, fov_ies, pose_clips  # noqa: E402
+from sdg_xray import annotations, clothing, coco, fov_ies, fov_target, pose_clips  # noqa: E402
 from sdg_xray.rig import TPOSE_SEGMENTS, check_tag_chains  # noqa: E402
 
 sys.path.insert(0, str(Path(JOB["compose_scene"]).parent))
@@ -188,9 +189,10 @@ def build_stage(visit: dict):
     APP.update()
     stage = ctx.get_stage()
     say(f"  stage: room {room['id']} ({room['usd']})")
-    info = compose_scene.compose_into(stage, room["usd"], None, human["chest_height_m"])
+    park = (SEQ.get("detector") or {}).get("park_height_m", 1.55) if (SEQ.get("detector") or {}).get("move") else None
+    info = compose_scene.compose_into(stage, room["usd"], None, human["chest_height_m"] if park is None else park)
     wait_loaded(lambda: stage.GetPrimAtPath("/World/Room/Markers/PatientStand").IsValid(), "room", 120)
-    say(f"  stage: detector and tube at {info.get('detector_height_m')} m (patient T7)")
+    say(f"  stage: detector and tube at {info.get('detector_height_m')} m ({'patient T7' if park is None else 'parked'})")
     if human.get("baked"):             # Unreal-baked clip library: no motion library, agent or retarget
         holder = add_baked_patient(stage, human, visit["steps"][0])
         say(f"  stage: collision shapes added to {add_room_colliders(stage)} more room parts")
@@ -482,6 +484,17 @@ def add_navmesh(stage) -> None:
 FOV_LIGHT = f"{TUBE_HEAD}/Collimator/FOVLight"
 
 
+def field_geometry(stage):
+    """(distance from the field light to the image plane (m), field size at the image plane [w, h] (cm))."""
+    light = stage.GetPrimAtPath(FOV_LIGHT)
+    sid = float(stage.GetPrimAtPath(f"{TUBE_HEAD}/FocalSpot").GetAttribute("sdg:sid_m").Get() or 1.5)
+    xf = UsdGeom.XformCache()
+    d = np.array(xf.GetLocalToWorldTransform(light).ExtractTranslation() -
+                 xf.GetLocalToWorldTransform(stage.GetPrimAtPath(TUBE_HEAD)).ExtractTranslation())
+    field = light.GetAttribute("sdg:field_cm").Get() if light.HasAttribute("sdg:field_cm") else None
+    return sid - float(np.linalg.norm(d)), list(field) if field else (SEQ.get("fov_light") or {}).get("field_cm", [35, 43])
+
+
 def add_fov_light(stage) -> None:
     """The room's collimator field light (Collimator/FOVLight, IES rectangle, invisible until an exposure). Rooms built
     before the room pipeline had it get the same light here, from sequence.yaml -> fov_light."""
@@ -492,8 +505,13 @@ def add_fov_light(stage) -> None:
     if existing and existing.GetTypeName().endswith("Light"):
         if light_cfg.get("intensity_override"):
             existing.GetAttribute("inputs:intensity").Set(float(light_cfg["intensity_override"]))
+        sid, (w_cm, h_cm) = field_geometry(stage)                 # older rooms: the field was too small at the detector
+        ies = CLIP_DIR / f"fov_field_{sid:.3f}.ies"
+        fov_ies.write_rect_ies(ies, math.degrees(math.atan(w_cm / 200.0 / sid)), math.degrees(math.atan(h_cm / 200.0 / sid)),
+                               v_step=0.2, h_step=1.0)
+        UsdLux.ShapingAPI(existing).CreateShapingIesFileAttr().Set(Sdf.AssetPath(str(ies)))
         UsdGeom.Imageable(existing).MakeInvisible()
-        say("  stage: collimator FOV light from the room")
+        say(f"  stage: collimator FOV light from the room, {w_cm:.0f} x {h_cm:.0f} cm at the detector")
         return
     head = stage.GetPrimAtPath(TUBE_HEAD)
     window = stage.GetPrimAtPath(f"{TUBE_HEAD}/Collimator/LightWindow")
@@ -501,7 +519,7 @@ def add_fov_light(stage) -> None:
         raise ExamError(f"room has no {TUBE_HEAD}/Collimator/LightWindow (FOV light)")
     cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
     centre = cache.ComputeRelativeBound(window, head).ComputeAlignedRange().GetMidpoint()
-    sid = stage.GetPrimAtPath(f"{TUBE_HEAD}/FocalSpot").GetAttribute("sdg:sid_m").Get() or 1.5
+    sid = (stage.GetPrimAtPath(f"{TUBE_HEAD}/FocalSpot").GetAttribute("sdg:sid_m").Get() or 1.5) - centre[1] - 0.03
     w_cm, h_cm = light_cfg.get("field_cm", [35, 43])
     ies = CLIP_DIR / "fov_field.ies"
     fov_ies.write_rect_ies(ies, math.degrees(math.atan(w_cm / 200.0 / sid)), math.degrees(math.atan(h_cm / 200.0 / sid)))
@@ -553,6 +571,112 @@ def set_fov_light(stage, on: bool) -> None:
     prim = stage.GetPrimAtPath(FOV_LIGHT)
     if prim:
         (UsdGeom.Imageable(prim).MakeVisible if on else UsdGeom.Imageable(prim).MakeInvisible)()
+
+
+class Detector:
+    """Moves detector and tube (and the cameras on them) to the patient's chest height."""
+
+    def __init__(self, stage, human: dict):
+        self.stage, self.human = stage, human
+        self.now = self.park = compose_scene.detector_height(stage)
+        self.target = self.now
+
+    def aim(self, patient) -> float:
+        """Target height: T7 of the standing patient (the annotated point), or of the rest pose."""
+        t7 = [p for p in self.human.get("annotation_points") or [] if p["group"] == "vertebrae" and p["name"] == "T7"]
+        z = float(self.human["chest_height_m"])
+        if t7 and isinstance(patient, BakedPatient):
+            world = BakedPoseReader(patient, annotations.joints_needed(t7)).read()
+            z = float(annotations.posed(t7, world)[0][2])
+        self.target, _ = self.at(z)
+        self.set(self.park)
+        return self.target
+
+    def at(self, height: float):
+        return compose_scene.set_detector_height(self.stage, height)
+
+    def set(self, height: float):
+        if self.now is not None:
+            self.now, _ = self.at(height)
+
+    def step(self, x: float):
+        """x: 0 (parked) .. 1 (at the patient's height), eased."""
+        if self.now is not None:
+            self.set(self.park + (self.target - self.park) * x * x * x * (10 - 15 * x + 6 * x * x))
+
+
+class FovTarget:
+    """Crosshair, ring and laser line of the light field on the patient (sdg_xray/fov_target.py), shown with the light."""
+
+    def __init__(self, stage, patient):
+        self.cfg = {**fov_target.DEFAULTS, **((SEQ.get("fov_light") or {}).get("target") or {})}
+        self.stage, self.p, self.on = stage, patient, False
+        self.head = stage.GetPrimAtPath(TUBE_HEAD)
+        self.light = stage.GetPrimAtPath(FOV_LIGHT)               # lines and light come from the same point: they match
+        reach, field = field_geometry(stage)                      # on every surface
+        self.lines = fov_target.pattern(field, reach, self.cfg)
+        self.topology = []                                        # (counts, indices) of the patient's meshes as shown now
+        for attr, *_ in patient.meshes:
+            m = UsdGeom.Mesh(attr.GetPrim())
+            self.topology.append((np.asarray(m.GetFaceVertexCountsAttr().Get()), np.asarray(m.GetFaceVertexIndicesAttr().Get())))
+        self.meshes = {}
+        for name, colour, glow in (("lines", self.cfg["color"], 0.0), ("laser", self.cfg["laser_color"], self.cfg["laser_glow"])):
+            n = sum(len(x) - 1 for x in self.lines[name])
+            if not n:
+                continue
+            mesh = UsdGeom.Mesh.Define(stage, f"/World/FOVTarget/{name}")
+            mesh.CreateFaceVertexCountsAttr([4] * n)
+            mesh.CreateFaceVertexIndicesAttr(list(range(4 * n)))
+            mesh.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(0, 0, -5)] * (4 * n)))
+            mesh.CreateSubdivisionSchemeAttr("none")
+            mesh.CreateDoubleSidedAttr(True)
+            mat = UsdShade.Material.Define(stage, f"/World/FOVTarget/Looks/{name}")
+            sh = UsdShade.Shader.Define(stage, f"/World/FOVTarget/Looks/{name}/Surface")
+            sh.CreateIdAttr("UsdPreviewSurface")
+            sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
+            sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
+            if glow:
+                sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*[c * glow for c in colour]))
+            mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+            self.meshes[name] = mesh
+        self.show(False)
+
+    def show(self, on: bool):
+        self.on = on
+        if on:
+            xf, still = UsdGeom.XformCache(), []                  # what stands behind the patient
+            for prim in Usd.PrimRange(self.stage.GetPrimAtPath("/World/Room/Equipment/WallStand")):
+                if prim.IsA(UsdGeom.Mesh):
+                    m, w = UsdGeom.Mesh(prim), np.array(xf.GetLocalToWorldTransform(prim))
+                    pts = np.asarray(m.GetPointsAttr().Get(), float) @ w[:3, :3] + w[3, :3]
+                    still.append(fov_target.triangles(pts, m.GetFaceVertexCountsAttr().Get(), m.GetFaceVertexIndicesAttr().Get()))
+            self.still = np.concatenate(still)
+            self.update()
+        for mesh in self.meshes.values():
+            (UsdGeom.Imageable(mesh).MakeVisible if on else UsdGeom.Imageable(mesh).MakeInvisible)()
+
+    def update(self):
+        if not self.on or not self.meshes:
+            return
+        xf = UsdGeom.XformCache()
+        h = np.array(xf.GetLocalToWorldTransform(self.head))
+        origin = np.array(xf.GetLocalToWorldTransform(self.light).ExtractTranslation())
+        axes = h[[0, 2, 1], :3]                                   # tube head: +X right, +Z up, +Y beam
+        tris = [self.still]
+        for (attr, *_), (counts, indices) in zip(self.p.meshes, self.topology):
+            w = np.array(xf.GetLocalToWorldTransform(attr.GetPrim()))
+            tris.append(fov_target.triangles(np.asarray(attr.Get(), float) @ w[:3, :3] + w[3, :3], counts, indices))
+        tris = np.concatenate(tris)
+        for name, mesh in self.meshes.items():
+            uv = np.concatenate(self.lines[name])
+            depth = fov_target.cast(uv, tris, origin, axes)
+            width = float(self.cfg["line_cm" if name == "lines" else "laser_line_cm"]) / 100.0
+            out, k = [], 0
+            for line in self.lines[name]:
+                out.append(fov_target.ribbon(line, depth[k:k + len(line)], width, float(self.cfg["lift_cm"]) / 100.0, origin, axes))
+                k += len(line)
+            mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(np.concatenate(out).astype(np.float32)))
 
 
 def check_route(steps) -> None:
@@ -680,6 +804,12 @@ class Patient:
         dist = math.hypot(self.position()[0] - target[0], self.position()[1] - target[1])
         if dist > float(SEQ.get("arrive_tolerance_m", 0.25)):
             raise ExamError(f"walk to {step['target']}: ended {dist:.2f} m from the target at {self._where()}")
+
+    def detector(self, step, mover):
+        n = max(1, int(round(step["duration"] * FPS)))
+        for k in range(1, n + 1):
+            mover.step(k / n)
+            tick()
 
     def facing_error_deg(self, facing) -> float:
         want = Gf.Vec3d(*facing).GetNormalized()
@@ -909,7 +1039,7 @@ class BakedPatient:
         self.gestures = {n: self.lib.length_s(n) for n, c in self.lib.clips.items() if c.get("gesture")}
         self.seed = seed or human["id"]
         self.face = FaceLayer(self.lib.data, self.lib) if "face_names" in self.lib.data else None
-        self.rehearsal = None
+        self.rehearsal, self.steps, self.on_apply = None, [], None
         self.room, self.clearance, self.routes, self.turned = None, None, {}, None
         self._load_skin(stage, holder)
         self.reset()
@@ -928,6 +1058,7 @@ class BakedPatient:
         self.prev, self.since = None, 1e9
         self.behavior = Behavior(ISAAC.get("behavior") or {}, self.seed)
         self.look, self.lead = {"blink": 0.0, "left": 0.0, "up": 0.0}, 0.0
+        self.arrived = not any(s["op"] == "detector" for s in self.steps)     # detector at the patient's height
         self.count = 0                                             # frames played (index into the rehearsal)
 
     def _load_skin(self, stage, holder):
@@ -967,18 +1098,26 @@ class BakedPatient:
             out[k] = flat.reshape(-1, 3)[k] @ m[:3, :3] + m[3, :3]
         return out
 
-    def prepare(self, steps):
+    def prepare(self, steps, detector=None):
         """Keep the patient out of the room's objects (sdg_xray/collision.py): routes with room for the whole body, then the
         rehearsed visit with the arms turned away from what they would touch. -> ContactMonitor (PhysX) or None."""
         cfg = ISAAC.get("collision") or {}
         if not cfg.get("enabled", True):
             return None
         from sdg_xray import collision
-        self.room = room_collision(self.stage)
+        self.room = self.room_parked = room_collision(self.stage)
+        if detector is not None and detector.now is not None and detector.target != detector.park:
+            detector.set(0.5 * (detector.park + detector.target))
+            between = room_collision(self.stage).pieces           # parked, on its way and in position: until it has arrived
+            detector.set(detector.target)
+            self.room = room_collision(self.stage)
+            detector.set(detector.park)
+            self.room_parked = collision.Room(self.room_parked.pieces + [
+                q for q in between + self.room.pieces if q.name.startswith(("Equipment/WallStand/Carriage", "Equipment/TubeStand/Carriage/Arm"))])
         if self.steps_walk:
             c = self.lib.clips["walk_loop_long"]
             gait = [self.to_human(self.lib.points(self.lib.coefficients(float(c["start"] + k)))) for k in range(0, c["frames"], 3)]
-            self.clearance = collision.Clearance(self.room, collision.body_envelope(np.array(gait)),
+            self.clearance = collision.Clearance(self.room_parked, collision.body_envelope(np.array(gait)),
                                                  float(cfg.get("route_margin_m", 0.08)))
         frames = self.rehearse(steps)
         self.turned = self._solve_arms(frames, float(cfg.get("arm_margin_m", 0.015)))
@@ -1029,7 +1168,13 @@ class BakedPatient:
             m = np.array(self.place)[mesh_of[pick]]
             x = np.einsum("fni,nij->fnj", x, m[:, :3, :3]) + m[:, 3, :3]
             joints = np.stack([at(f"{j}_{s}") for j in ("upperarm", "lowerarm", "hand")], 1)
-            out[s] = solve_arm(self.room, x, wu[pick], wf[pick], joints, body, place, margin)
+            cut = next((i for i, f in enumerate(frames) if f["arrived"]), len(frames))
+            parts = []                                            # before and after the detector has arrived
+            for room, sl in ((self.room_parked, slice(0, cut)), (self.room, slice(cut, None))):
+                if len(frames[sl]):
+                    parts.append(solve_arm(room, x[sl], wu[pick], wf[pick], joints[sl], [(a[sl], b[sl], r) for a, b, r in body],
+                                           (place[0][sl], place[1][sl]), margin))
+            out[s] = np.concatenate(parts)
         return out
 
     def _turn_arms(self, flat):
@@ -1078,6 +1223,8 @@ class BakedPatient:
         """The visit's frames without rendering them: [{layers, pos, yaw, clip}]. The behaviour is random but seeded, so
         the visit played afterwards has the same frames."""
         keep = (self.pos, self.yaw)
+        self.steps = steps
+        self.reset()
         self.rehearsal = []
         for group in walk_groups(steps):
             getattr(self, {"fov": "_no_frames"}.get(group[0]["op"], group[0]["op"]))(
@@ -1111,6 +1258,8 @@ class BakedPatient:
                 op.Set(Gf.Matrix4d(*[float(v) for v in rigid[k].ravel()]))
             self.op_t.Set(self.pos)
             self.op_r.Set(self.yaw + 90.0)
+        if self.on_apply:
+            self.on_apply()
 
     def frame(self, dt: float):
         """Advance the crossfade clock, the eyes and lids, write the state, render one frame."""
@@ -1120,7 +1269,7 @@ class BakedPatient:
         self.look = self.behavior.step(dt, self.lead, still="phases_s" in self.lib.clips[self.clip])
         if self.rehearsal is not None:
             self.rehearsal.append({"layers": self.blend_layers(), "pos": [self.pos[0], self.pos[1], self.pos[2]],
-                                   "yaw": self.yaw, "clip": self.clip})
+                                   "yaw": self.yaw, "clip": self.clip, "arrived": self.arrived})
             return
         self.apply()
         self.count += 1
@@ -1190,7 +1339,20 @@ class BakedPatient:
             delta = (yaw_of(step["facing"]) - self.yaw + 180.0) % 360.0 - 180.0
             if abs(delta) > 1.0:
                 n -= self._turn_by(delta, n)
-        self.stand(n * dt, ("glance_left", "glance_right", "weight_shift"))
+        g = (self.behavior.cfg.get("gestures") or {}).get("idle", ["glance_left", "glance_right"])
+        self.stand(n * dt, tuple(g))
+
+    def detector(self, step, mover=None):
+        """Stand still while detector and tube move to the patient's height."""
+        dt, n = 1.0 / FPS, max(1, int(round(step["duration"] * FPS)))
+        if self.clip != "idle":
+            self.play("idle", 0.0)
+        for k in range(1, n + 1):
+            if mover is not None and self.rehearsal is None:
+                mover.step(k / n)
+            self.t += dt
+            self.frame(dt)
+        self.arrived = True
 
     def _nav_points(self, legs):
         """NavMesh shortest path through the waypoints of the walk steps."""
@@ -1499,11 +1661,11 @@ class BakedPoseReader:
 
 
 # ----------------------------------------------------------------------------------------------------------------- visits
-def update_sd_info(visit: dict, status: str, error: str = None) -> None:
+def update_sd_info(visit: dict, status: str, error: str = None, extra: dict = None) -> None:
     path = Path(visit["sd_dir"]) / "sd_info.json"
     info = json.loads(path.read_text())
     entry = info["visits"].setdefault(f"{visit['exam']}/{visit['room']['id']}", {})
-    entry.update({"status": status, "timeline": visit["timeline"], "finished": sdmod.now_iso()})
+    entry.update({"status": status, "timeline": visit["timeline"], "finished": sdmod.now_iso(), **(extra or {})})
     if error:
         entry["error"] = error
     sdmod.write_json(path, info)
@@ -1987,7 +2149,19 @@ def run_visit(visit: dict, number: int, total: int) -> None:
     timeline.play()
     tick(2)
     patient = BakedPatient(stage, skelroot, human, f"{visit['sd']}/{human['id']}") if human.get("baked") else Patient(stage, skelroot, human)
-    monitor = patient.prepare(visit["steps"]) if human.get("baked") else None
+    detector = Detector(stage, human) if any(s["op"] == "detector" for s in visit["steps"]) else None
+    if detector and detector.now is None:
+        say("  detector: the room's wall stand is an external asset without a moving carriage, it stays where it is")
+    elif detector:
+        say(f"  detector: parked at {detector.park:.3f} m, this patient's chest (T7) at {detector.aim(patient):.3f} m")
+    monitor = patient.prepare(visit["steps"], detector) if human.get("baked") else None
+    target = None
+    if (SEQ.get("fov_light") or {}).get("enabled", True) and ((SEQ.get("fov_light") or {}).get("target") or {}).get("enabled", True):
+        if human.get("baked"):
+            target = FovTarget(stage, patient)
+            patient.on_apply = target.update
+        else:
+            say("  fov target: only for Unreal-baked humans, left out")
     capture = DebugCapture(stage, patient, ISAAC["debug_capture_dir"], f"{visit['sd']}_{visit['exam']}_{room['id']}") \
         if ISAAC.get("debug_capture_dir") else None
     FRAME_HOOKS.clear()
@@ -2046,10 +2220,16 @@ def run_visit(visit: dict, number: int, total: int) -> None:
                 patient.turn(step)
             elif op == "arms":
                 patient.arms(step)
+            elif op == "detector":
+                patient.detector(step, detector)
+                if detector.now is not None:
+                    event(f"Detector centre at {detector.now:.3f} m (patient T7)")
             elif op == "fov":
                 if step["on"]:
                     patient.check_pose(step.get("pose_name", ""), " at FOV on")
                 set_fov_light(stage, step["on"])
+                if target:
+                    target.show(step["on"])
                 STEP_STATE["fov"] = int(step["on"])
                 tick()
             else:
@@ -2080,7 +2260,8 @@ def run_visit(visit: dict, number: int, total: int) -> None:
     if monitor:
         monitor.close()
     APP.update()
-    update_sd_info(visit, "ok")
+    update_sd_info(visit, "ok", extra={"detector_height_m": round(detector.now, 4), "detector_park_height_m": round(detector.park, 4)}
+                   if detector and detector.now is not None else None)
     say(f"  {visit['sd']} {visit['exam']} done: {simulated:.1f} s simulated -> {visit['timeline']}")
 
 

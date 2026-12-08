@@ -2,7 +2,8 @@
 
 from pxr import UsdGeom, UsdPhysics
 
-from .stage import Looks, add_collider, add_semantics, bind, box_mesh, cylinder_mesh, safe_name, xform
+from .stage import (Looks, add_collider, add_semantics, bind, box_mesh, cylinder_mesh, rounded_box_mesh, safe_name,
+                    sweep_mesh, xform)
 
 
 class BuildContext:
@@ -17,6 +18,7 @@ class BuildContext:
         self.props_rigid = export["physics"].get("props_rigid_body", False)
         self.semantics = export.get("semantics", True)
         self.segments = export["usd"].get("cylinder_segments", 24)
+        self.badge_aspect = 1.0             # width / height of the logo plate (materials.library)
         self.labels = {}                    # prim path -> semantic label (reported in metadata)
 
     def tex(self, filename: str) -> str:
@@ -42,6 +44,22 @@ class BuildContext:
 
     def cyl(self, parent, name, radius, length, axis, center, material, collide=True):
         mesh = cylinder_mesh(self.stage, f"{parent}/{safe_name(name)}", radius, length, axis, center, self.segments)
+        bind(mesh.GetPrim(), material)
+        if collide and self.colliders:
+            add_collider(mesh.GetPrim(), self.approximation)
+        return mesh
+
+    def rbox(self, parent, name, size, center, material, radius=0.02, collide=True):
+        """Box with rounded edges and corners."""
+        mesh = rounded_box_mesh(self.stage, f"{parent}/{safe_name(name)}", size, center, radius)
+        bind(mesh.GetPrim(), material)
+        if collide and self.colliders:
+            add_collider(mesh.GetPrim(), self.approximation)
+        return mesh
+
+    def sweep(self, parent, name, line, radius, material, closed=False, segments=12, collide=False, flatten=1.0):
+        """Round bar / hose along a polyline (no collider by default: its convex hull would fill the bend)."""
+        mesh = sweep_mesh(self.stage, f"{parent}/{safe_name(name)}", line, radius, segments, closed, flatten)
         bind(mesh.GetPrim(), material)
         if collide and self.colliders:
             add_collider(mesh.GetPrim(), self.approximation)

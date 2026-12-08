@@ -41,8 +41,16 @@ A human takes about **7 min**: Unreal accounts for about 6.5 min, and compose, v
 | `--set key=value` | override any config value (YAML value), e.g. `population.age_bands=...` |
 | `--run-dir <run> --resume` | finish an interrupted run |
 | `--run-dir <run> --recompose` | rebuild USD from the kept Unreal exports in `<run>/raw/` (no Unreal, ~30 s per human) |
+| `--run-dir <run> --rebake-poses hands_on_head` | solve and record only these arm poses again and put them into the kept recording (`<run>/raw/<id>/bake`; about 10 min per human) |
 | `--only <ID>` | build one human of a run (repeatable) |
 | `--from-mpfb-run <mpfb run>` | build the same identities as an mpfb-humans run (comparison) |
+
+## Hands on the head
+
+`hands_on_head` is solved on each person's own head (`mh_humans/head_contact.py`, `bake.yaml → pose_solve.head_contact`): the
+palms lie flat on the head or hair, every finger closes until it touches, the fingertips of both hands meet, and the hands
+follow the head while the body breathes. `scripts/check_head_contact.py <run>` measures the recorded pose in every frame and
+fails when a hand is more than 2 mm inside the head or the other hand.
 
 ## Documentation
 
@@ -61,11 +69,11 @@ mh-humans/
   configs/   unreal.yaml  wardrobe.yaml  metahuman.yaml  population.yaml  appearance.yaml  clothing.yaml  export.yaml
              bake.yaml
   mh_humans/ sampling.py  mapping.py  face.py  unreal_runner.py  compose.py  orchestrator.py  config.py  paths.py
-             zanatomy.py  garment_weights.py  bake.py  pose_solve.py
+             zanatomy.py  garment_weights.py  bake.py  pose_solve.py  head_contact.py
   ue/        make_character.py  bake_clips.py (run INSIDE Unreal)  probe_face_model.py  probe_presets.py
-  scripts/   run_pipeline.py  build_face_model.py  make_previews.py  preview_render.py  compare_humans.py  blender_preview.py
+  scripts/   run_pipeline.py  build_face_model.py  make_previews.py  preview_render.py  compare_humans.py  blender_preview.py  check_head_contact.py
   assets/    face_model/ (face_model.json, probe_face_model.json, texture_attributes.json)
-  tests/     test_mapping.py  test_garments.py  test_bake.py (pytest; no Unreal needed)
+  tests/     test_mapping.py  test_garments.py  test_bake.py  test_head_contact.py (pytest; no Unreal needed)
 ```
 
 ## Status and limits

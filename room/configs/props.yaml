@@ -1,64 +1,51 @@
 # -----------------------------------------------------------------------------
-# Clutter and optional elements in the exam area. Each item:
+# Clutter and incidental objects of docs/synthetic-room.md (A7): chairs, lead aprons, screens, cable runs, stretcher.
+# (The PACE ET table and the system cabinet are in equipment.yaml.) Each item:
 #   p        probability that the item is present (or count: [min, max] for repeated items)
 #   size_m   floor footprint [x, y] (before rotation) and height
 #   wall     true = placed flush against a wall, false = free-standing
-# Items are placed by the layout solver: no overlaps, out of the beam corridor, door swings and
-# the patient walk path. An item that cannot be placed is dropped (logged as a warning).
+#   place    fixed spots, tried in order before the random search:
+#            {wall: north | south | west | east, along: <m from the room origin>} or {at: [x, y], yaw_deg: <deg>}
+# Items never overlap anything or block the beam, the doors or the patient's way; an item that cannot be placed is
+# dropped (logged). variations.randomize_layout: true ignores `place`.
 # -----------------------------------------------------------------------------
 clearance_m: 0.05               # gap between items
 
 items:
   chair:
-    count: [0, 2]
+    count: [2, 2]
     size_m: [0.48, 0.50, 0.85]
     wall: true
-    colors: ["#2f5d8a", "#4a4a4a", "#7a2e2e", "#3c6e57", "#8a8a8a"]
+    place: [{wall: north, along: 1.75}, {wall: north, along: 2.30}]
+    colors: ["#2f5d8a", "#4a4a4a", "#3c6e57", "#8a8a8a"]
   apron_rack:                   # wall-mounted hanger with lead aprons
-    p: 0.8
+    p: 1.0
     size_m: [0.80, 0.14, 1.65]
     wall: true
-    aprons: [2, 4]
+    place: [{wall: west, along: 2.90}]
+    aprons: [3, 3]
     colors: ["#1f3b73", "#2c2c54", "#5a5f66", "#5b2a6e", "#1e6f73", "#7a1f2b"]
   lead_screen:                  # mobile lead shield with lead glass window
-    p: 0.6
+    p: 1.0
     size_m: [0.80, 0.50, 1.90]
     wall: false
+    place: [{at: [0.65, 4.85], yaw_deg: 180}]
     colors: ["#e8e8e4", "#c9d3da"]
-  generator_cabinet:
-    p: 0.5
-    size_m: [0.60, 0.60, 1.60]
-    wall: true
-    colors: ["#e4e6e8", "#d3d7da"]
-  waste_bin:
-    p: 0.6
-    size_m: [0.32, 0.32, 0.45]
-    wall: true
-    colors: ["#e0e0e0", "#3a6ea5", "#c9c9c9"]
-  step_stool:
-    p: 0.4
-    size_m: [0.45, 0.38, 0.23]
-    wall: false
-    colors: ["#9a9ea3", "#d0d4d8"]
-  cable_runs:                   # floor cable cover from the tube carriage + wall conduit; floor-level, walkable
-    count: [1, 2]
+  cable_runs:                   # floor cable cover from the tube rail to the cabinet + wall conduit; walkable
+    count: [2, 2]
     cover_width_m: 0.10
     cover_height_m: 0.012
     colors: ["#3a3a3a", "#5a5a5a", "#a8a8a8"]
+    conduit_color: "#d2d3d1"      # vertical duct on the wall beside the wall stand
 
-patient_support:                # chosen by variations.patient_support (none / table / stretcher)
-  table:
-    size_m: [2.00, 0.66, 0.74]
-    alternatives: [[1.90, 0.62, 0.74]]   # tried when the default does not fit
-    colors: ["#e8eaec", "#d9dde0"]
-    pad_colors: ["#2b3a4a", "#3d4f5c", "#4a4a4a"]
+patient_support:                # variations.patient_support: stretcher (the table is the PACE ET one, equipment.yaml)
   stretcher:
     size_m: [1.95, 0.70, 0.85]
     alternatives: [[1.85, 0.66, 0.85]]
     colors: ["#cfd3d6", "#b9bec2"]
     pad_colors: ["#1f5f8b", "#2b3a4a", "#5c6e7a"]
 
-changing_room:                  # contents of the check-in / changing room
+changing_room:                  # check-in room furniture (room.changing_room.furniture: true)
   hook_count: [2, 4]
   shelf_size_m: [0.60, 0.30]
   gown_colors: ["#7fb3d5", "#a9cce3", "#d6eaf8", "#a3d9c9", "#ffffff"]

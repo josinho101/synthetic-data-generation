@@ -34,22 +34,25 @@ def _far_wall_mounts(spec: dict, c: dict):
     return {"left": [x, W - inset, z], "right": [x, inset, z]}, "east"
 
 
-def _auto_frame(spec, cov, mounts, side, groups, boxes, ha, va, rng):
-    """Search mount positions from this camera's corner towards the middle of the far wall; at each one aim the
-    camera and choose the lens that frames the patient (and the room) best. Returns (eye, forward, focal, vis)."""
+def _auto_frame(spec, cov, mounts, side, groups, boxes, ha, va, rng, side_wall_m=0.0):
+    """Search mount positions from this camera's corner, a limited way along the far wall and along the side wall; at each
+    one aim the camera and choose the lens that frames the patient (and the room) best.
+    Returns (eye, forward, focal, vis)."""
     end = np.array(mounts[side], float)
-    other = np.array(mounts["right" if side == "left" else "left"], float)
-    span = float(np.linalg.norm(other - end))
-    step = float(cov["search_step_m"])
-    reach = span * float(cov["search_fraction"])
+    step, start = float(cov["search_step_m"]), rng.uniform(0.0, float(cov["search_step_m"]) * 0.5)
+    inward = -1.0 if side == "left" else 1.0                   # along the far wall, away from this corner
+    span = abs(mounts["left"][1] - mounts["right"][1])
+    eyes = [end + [0.0, inward * d, 0.0] for d in np.arange(start, span * float(cov["search_fraction"]) + 1e-9, step)]
+    if side_wall_m > 0:
+        W = spec["footprint_m"][1]
+        off = spec["footprint_m"][0] - end[0]                  # same distance from the side wall as from the far wall
+        y = W - off if side == "left" else off
+        eyes += [np.array([end[0] - d, y, end[2]]) for d in np.arange(start, side_wall_m + 1e-9, step)]
     best = None
-    k, offset = 0, rng.uniform(0.0, step * 0.5)
-    while offset + k * step <= reach + 1e-9:
-        eye = end + (other - end) * ((offset + k * step) / span if span > 0 else 0.0)
+    for eye in eyes or [end]:
         s, fwd, focal, vis = best_view(eye, groups, boxes, ha, va, cov)
         if best is None or s > best[0] + 1e-6:
             best = (s, eye, fwd, focal, vis)
-        k += 1
     return best[1:]
 
 
@@ -104,7 +107,8 @@ def solve_cameras(cfg: dict, spec: dict, rng):
         vis = None
         if auto:
             mounts, _ = _far_wall_mounts(spec, c)
-            eye, fwd, focal, vis = _auto_frame(spec, cov, mounts, mount.rsplit("_", 1)[1], groups, boxes, ha, va, rng)
+            eye, fwd, focal, vis = _auto_frame(spec, cov, mounts, mount.rsplit("_", 1)[1], groups, boxes, ha, va, rng,
+                                             float(c.get("search_side_wall_m", 0.0)))
             pos, zone = [float(v) for v in eye], "room"
             target = [float(v) for v in eye + fwd * 3.0]
         else:
@@ -160,9 +164,9 @@ def solve_cameras(cfg: dict, spec: dict, rng):
 
 
 # --- exam cameras (RGB-D rigs, e.g. Intel RealSense D455) -----------------------------------------------------
-EXAM_MOUNTS = LATERAL_MOUNTS + ("tube_head", "detector_top")
+EXAM_MOUNTS = LATERAL_MOUNTS + ("tube_head", "detector_top", "wall_stand_column")
 EXAM_TARGETS = ("patient_side", "patient_top")
-STAND_TYPES = ("tripod", "bracket", "post_arm", "none")
+STAND_TYPES = ("tripod", "bracket", "pod", "post_arm", "none")
 
 
 def movement_zone(spec: dict, c: dict, rng) -> dict:
@@ -242,16 +246,22 @@ def _exam_mount(spec, cfg, name, c, rng):
         stand = (lay.get("exam_cameras") or {}).get(name)
         if stand is None:
             raise ValueError(f"exam camera {name}: no tripod spot in the layout")
-        return list(stand["position"]), "floor", {"stand_rect": stand["stand_rect"], "swing_deg": stand["swing_deg"]}
+        return list(stand["position"]), "floor", {"stand_rect": stand["stand_rect"]}
     if mount == "tube_head":
-        ox, oy, oz = (number(rng, v) for v in c.get("offset_m", [0.0, 0.20, 0.16]))
+        ox, oy, oz = (number(rng, v) for v in c["offset_m"])    # right of the source, along the beam, up
         fx, fy, fz = eq["focal_spot"]
-        a = math.radians(eq["tube_stand"]["yaw_deg"])
-        eye = [fx + ox * math.cos(a) - oy * math.sin(a), fy + ox * math.sin(a) + oy * math.cos(a), fz + oz]
-        t_cfg = eq_cfg["tube_stand"]                     # bracket foot: top of the collimator or of the housing
-        base_z = fz + (t_cfg["collimator_size_m"][2] / 2 if oy > 0.6 * t_cfg["housing_radius_m"]
-                       else t_cfg["housing_radius_m"])
-        return eye, "tube_head", {"base_z": base_z}
+        b = eq["beam_axis"]
+        eye = [fx + ox * b[1] + oy * b[0], fy - ox * b[0] + oy * b[1], fz + oz]
+        return eye, "tube_head", {"base_z": fz + eq_cfg["tube_stand"]["collimator"]["height_m"] / 2}
+    if mount == "wall_stand_column":
+        n, _ = detector_axes(eq)
+        cx, cy, _ = eq["detector"]["center"]
+        ws = eq_cfg["wall_stand"]
+        ext, rise = number(rng, c["extension_m"]), number(rng, c["rise_m"])
+        back = ws["housing_to_column_m"] + ws["column_size_m"][1] / 2          # column centre behind the housing front
+        return [cx + n[0] * ext, cy + n[1] * ext, ws["column_height_m"] + rise], "wall_stand", {
+            "base_z": ws["column_height_m"], "post_xy": [cx - n[0] * back, cy - n[1] * back],
+            "extension_m": round(ext, 4), "rise_m": round(rise, 4)}
     if mount == "detector_top":
         n, _ = detector_axes(eq)
         cx, cy, h = eq["detector"]["center"]
@@ -263,6 +273,30 @@ def _exam_mount(spec, cfg, name, c, rng):
         return eye, "wall_stand_carriage", {"base_z": top, "post_xy": post, "extension_m": round(ext, 4),
                                             "rise_m": round(rise, 4)}
     raise ValueError(f"exam_cameras.cameras.{name}.mount: unknown mount {mount!r}")
+
+
+def _mount_axis(spec, c):
+    """Horizontal view axis of a mount for yaw_deg = 0: side cameras look parallel to the detector, the source camera
+    along the beam."""
+    eq = spec["layout"]["equipment"]
+    _, left = detector_axes(eq)
+    if c["mount"] == "detector_lateral_left":
+        return (-left[0], -left[1])
+    if c["mount"] == "detector_lateral_right":
+        return left
+    return tuple(eq["beam_axis"][:2])
+
+
+def _yaw_target(spec, c, eye, rng):
+    """Point in the patient's standing plane seen along the mount axis turned by yaw_deg (left) and tilt_deg (down)."""
+    ax, ay = _mount_axis(spec, c)
+    sx, sy = spec["layout"]["marker"]["stand_point"]
+    depth = max((sx - eye[0]) * ax + (sy - eye[1]) * ay, 0.2)
+    a = math.radians(number(rng, c["yaw_deg"]))
+    dist = depth / math.cos(a)
+    tilt = math.radians(number(rng, c.get("tilt_deg") or 0.0))
+    return [eye[0] + dist * (ax * math.cos(a) - ay * math.sin(a)), eye[1] + dist * (ax * math.sin(a) + ay * math.cos(a)),
+            eye[2] - dist * math.tan(tilt)]
 
 
 def solve_exam_cameras(cfg: dict, spec: dict, rng) -> list:
@@ -301,7 +335,9 @@ def solve_exam_cameras(cfg: dict, spec: dict, rng) -> list:
         if tj > 0:
             target = [target[0] + rng.uniform(-tj, tj), target[1] + rng.uniform(-tj, tj), target[2]]
         eye = [min(max(eye[0], 0.05), L - 0.05), min(max(eye[1], 0.05), W - 0.05), min(max(eye[2], 0.05), H - 0.05)]
-        if c.get("tilt_deg") is not None:     # look at the target's x, y, pitched tilt_deg below horizontal
+        if c.get("yaw_deg") is not None:
+            target = _yaw_target(spec, c, eye, rng)
+        elif c.get("tilt_deg") is not None:   # look at the target's x, y, pitched tilt_deg below horizontal
             d = math.hypot(target[0] - eye[0], target[1] - eye[1])
             target = [target[0], target[1], eye[2] - d * math.tan(math.radians(number(rng, c["tilt_deg"])))]
         fwd = np.array(target, float) - np.array(eye, float)
@@ -339,8 +375,13 @@ def solve_exam_cameras(cfg: dict, spec: dict, rng) -> list:
                  "min_patient_distance_m": round(near, 3), "within_depth_range": in_range,
                  "focus_distance_m": round(float(np.linalg.norm(np.array(target) - np.array(eye))), 4),
                  "housing": False}
-        if "radius_m" in c and c["mount"] in LATERAL_MOUNTS:
+        stand_xy = spec["layout"]["marker"]["stand_point"]
+        entry["patient_axis_distance_m"] = round(math.hypot(stand_xy[0] - eye[0], stand_xy[1] - eye[1]), 4)
+        if c["mount"] in LATERAL_MOUNTS:
             stand = spec["layout"]["exam_cameras"][name]
-            entry.update(radius_m=stand["radius_m"], height_m=stand["height_m"])
+            entry.update(lateral_m=stand["lateral_m"], forward_m=stand["forward_m"], height_m=stand["height_m"])
+        elif c["mount"] == "tube_head":
+            dc, b = eq["detector"]["center"], eq["beam_axis"]
+            entry["housing_distance_m"] = round((dc[0] - eye[0]) * b[0] + (dc[1] - eye[1]) * b[1], 4)
         out.append(entry)
     return out

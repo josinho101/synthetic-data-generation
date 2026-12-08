@@ -8,7 +8,7 @@ from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 from ..placement import FACING
 from ..usd.cameras import stream_prim_name
 
-REQUIRED = ["Shell/Floor", "Shell/Walls", "Shell/Ceiling", "Shell/Doors/Entrance", "CheckIn/Door", "CheckIn/Bench",
+REQUIRED = ["Shell/Floor", "Shell/Walls", "Shell/Ceiling", "Shell/Doors/Entrance", "CheckIn/Door",
             "Equipment/WallStand", "Equipment/TubeStand", "Markers/PatientStand"]
 # parts (and their semantic classes) that exist only when the equipment is procedural (no `asset:` override)
 REQUIRED_PROCEDURAL = {
@@ -120,7 +120,7 @@ def validate_usd(usd_path, footprint_m=None, ceiling_m=None, wall_t=0.12, expect
         n_col = sum(1 for p in solid if p.HasAPI(UsdPhysics.CollisionAPI))
         if n_col == 0:
             errors.append("no colliders")
-        elif n_col < len(solid) * 0.5:
+        elif n_col < len(solid) * 0.25:        # seams, screens, decals and hoses have none
             warnings.append(f"only {n_col}/{len(solid)} meshes have colliders")
     if expect_semantics:
         labelled = [p for p in stage.Traverse() if p.HasAttribute("semantics:labels:class")]

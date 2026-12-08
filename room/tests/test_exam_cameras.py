@@ -38,23 +38,23 @@ def test_all_exam_cameras_present(specs):
             assert c["rig"] == "d455" and set(c["streams"]) == {"color", "depth"}
 
 
-def test_lateral_tripods_at_radius_and_height(specs):
+def test_side_cameras_as_in_the_doc(specs):
+    """docs/synthetic-room.md A3: at least 1.4 m beside the detector centre, ~0.4 m in front of it, 1 m high, no tilt."""
     for s in specs:
         eq = s["layout"]["equipment"]
         cx, cy = eq["detector"]["center"][:2]
         n, left = detector_axes(eq)
         room = Rect(0, 0, *s["footprint_m"])
-        block = Rect.from_list(s["layout"]["changing_room"]["block"])
         cams = _cams(s)
         for name, sign in (("RealSense_D455_Left", 1), ("RealSense_D455_Right", -1)):
             c = cams[name]
             x, y, z = c["position"]
-            assert math.hypot(x - cx, y - cy) == pytest.approx(1.4, abs=2e-3), (s["id"], name)
+            assert ((x - cx) * left[0] + (y - cy) * left[1]) * sign == pytest.approx(1.4, abs=1e-3), (s["id"], name)
+            assert (x - cx) * n[0] + (y - cy) * n[1] == pytest.approx(0.4, abs=1e-3)
             assert z == pytest.approx(1.0, abs=1e-6)
-            assert ((x - cx) * left[0] + (y - cy) * left[1]) * sign > 0, (s["id"], name)   # on its own side
-            assert (x - cx) * n[0] + (y - cy) * n[1] >= -1e-6                               # in front of the wall
+            assert _view(c) @ np.array([-sign * left[0], -sign * left[1], 0.0]) == pytest.approx(1.0, abs=1e-6)
             stand = Rect.from_list(s["layout"]["exam_cameras"][name]["stand_rect"])
-            assert stand.inside(room) and not stand.overlaps(block)
+            assert stand.inside(room)
             others = [Rect.from_list(r) for k, r in s["layout"]["obstacles"].items() if k != f"camera_stand_{name}"]
             assert not any(stand.overlaps(o) for o in others), (s["id"], name)
             assert c["movement_coverage"]["body"] >= 0.85, (s["id"], name, c["movement_coverage"])
@@ -84,50 +84,45 @@ def test_every_exam_camera_focused_on_the_patient(specs):
             assert math.hypot(tx - sx, ty - sy) < 0.3, (s["id"], c["name"])
             eye = np.array(c["position"])
             assert c["focus_distance_m"] == pytest.approx(float(np.linalg.norm(np.array(c["target"]) - eye)), abs=1e-3)
-            if c["name"] != "RealSense_D455_Front":           # front: 10 deg tilt, lower legs below the frame
+            if c["name"] != "RealSense_D455_Front":           # front: close to the patient, feet below the frame
                 assert c["movement_coverage"]["body" if c["name"] != "RealSense_D455_Top" else "floor"] >= 0.85
 
 
-def test_source_camera_on_tube_facing_patient(specs):
-    for s in specs:
+def test_front_camera_as_in_the_doc(cfg, specs):
+    """Figure 6: 13.4 cm to the right of the focal spot, 1.15 cm vertical, 24.2 cm towards the patient, turned 6 deg about
+    the vertical axis towards the beam; ~150 cm from the detector housing at SID 180 cm (chest)."""
+    spine = build_room_spec(apply_overrides(cfg, {"equipment.exam": "spine"}), 0)
+    for s, housing in [(s, 1.5) for s in specs] + [(spine, 0.7)]:
         eq = s["layout"]["equipment"]
         c = _cams(s)["RealSense_D455_Front"]
-        assert np.linalg.norm(np.array(c["position"]) - np.array(eq["focal_spot"])) < 0.3
+        off = np.array(c["position"]) - np.array(eq["focal_spot"])
         beam = np.array(eq["beam_axis"], float)
-        assert _view(c) @ beam > 0.95         # along the beam, centred on it
-        assert c["position"][0] == pytest.approx(eq["focal_spot"][0], abs=1e-3)
-        assert math.degrees(math.asin(-_view(c)[2])) == pytest.approx(10.0, abs=0.05)    # 10 deg tilt down (0.1 mm rounding)
-        assert c["movement_coverage"]["body"] >= 0.6, (s["id"], c["movement_coverage"])   # feet below the frame
+        right = np.array([beam[1], -beam[0], 0.0])              # seen from the source towards the patient
+        assert (off @ right, off @ beam, off[2]) == pytest.approx((0.134, 0.242, 0.0115), abs=2e-4)
+        v = _view(c)
+        assert math.degrees(math.atan2(-(v @ right), v @ beam)) == pytest.approx(6.0, abs=0.05) and abs(v[2]) < 1e-3
+        assert c["housing_distance_m"] == pytest.approx(housing, abs=0.005)
+        assert c["attached_to"] == "tube_head"
+    assert spine["layout"]["equipment"]["sid_m"] == 1.0
 
 
-def test_top_camera_extends_from_detector_and_looks_down(cfg, specs):
-    hh = cfg["equipment"]["detector"]["housing_size_m"][1]
+def test_top_camera_on_the_wall_stand_column_looks_down(cfg, specs):
     for s in specs:
         eq = s["layout"]["equipment"]
-        cx, cy, h = eq["detector"]["center"]
+        cx, cy, _ = eq["detector"]["center"]
         n, _ = detector_axes(eq)
         c = _cams(s)["RealSense_D455_Top"]
         x, y, z = c["position"]
         assert (x - cx) * n[0] + (y - cy) * n[1] == pytest.approx(0.2, abs=1e-6)
-        assert z == pytest.approx(h + hh / 2 + 0.1, abs=1e-6)
+        assert z > cfg["equipment"]["wall_stand"]["column_height_m"]
         assert _view(c)[2] < -0.9
         assert c["movement_coverage"]["floor"] == 1.0
-        assert c["attached_to"] == "wall_stand_carriage"
-
-
-def test_min_depth_reported_for_top_camera(specs):
-    """The top camera sits at detector-top height: a tall patient's head comes closer than the D455 minimum depth.
-    Reported as a note + camera fields (expected), not as a room warning."""
-    for s in specs:
-        top = _cams(s)["RealSense_D455_Top"]
-        assert not top["within_depth_range"] and top["min_patient_distance_m"] < 0.6
-        assert any("RealSense_D455_Top" in n and "minimum depth" in n for n in s["layout"]["notes"])
-        assert not any("minimum depth" in w for w in s["layout"]["warnings"])
-        assert _cams(s)["RealSense_D455_Left"]["within_depth_range"]
+        assert c["attached_to"] == "wall_stand"                 # does not move with the detector
+        assert c["within_depth_range"]
 
 
 def test_exam_cameras_configurable(cfg):
-    c = apply_overrides(cfg, {"cameras.exam_cameras.cameras.RealSense_D455_Left.radius_m": 1.2,
+    c = apply_overrides(cfg, {"cameras.exam_cameras.cameras.RealSense_D455_Left.lateral_m": 1.6,
                               "cameras.exam_cameras.cameras.RealSense_D455_Left.height_m": [0.9, 1.1],
                               "cameras.exam_cameras.cameras.RealSense_D455_Right.orientation": "landscape",
                               "cameras.exam_cameras.cameras.RealSense_D455_Top.extension_m": 0.3,
@@ -140,7 +135,7 @@ def test_exam_cameras_configurable(cfg):
     n, _ = detector_axes(eq)
     assert "RealSense_D455_Front" not in cams
     left = cams["RealSense_D455_Left"]
-    assert math.hypot(left["position"][0] - cx, left["position"][1] - cy) == pytest.approx(1.2, abs=2e-3)
+    assert abs(left["position"][0] - cx) == pytest.approx(1.6, abs=2e-3)
     assert 0.9 <= left["position"][2] <= 1.1
     assert cams["RealSense_D455_Right"]["orientation"] == "landscape" and cams["RealSense_D455_Right"]["fov_h_deg"] == 87.0
     top = cams["RealSense_D455_Top"]["position"]
@@ -152,11 +147,11 @@ def test_exam_cameras_configurable(cfg):
 def test_bad_exam_camera_config_rejected(cfg):
     from sdg_room.config.schema import validate
     bad = {"cameras.exam_cameras.cameras.RealSense_D455_Left.mount": "ceiling",
-           "cameras.exam_cameras.cameras.RealSense_D455_Right.radius_m": -1,
+           "cameras.exam_cameras.cameras.RealSense_D455_Right.lateral_m": -1,
            "cameras.exam_cameras.cameras.RealSense_D455_Top.orientation": "sideways",
            "cameras.exam_cameras.cameras.RealSense_D455_Front.rig": "kinect"}
     errors = validate(apply_overrides(cfg, bad))
-    for key in ("RealSense_D455_Left.mount", "RealSense_D455_Right.radius_m", "RealSense_D455_Top.orientation", "RealSense_D455_Front.rig"):
+    for key in ("RealSense_D455_Left.mount", "RealSense_D455_Right.lateral_m", "RealSense_D455_Top.orientation", "RealSense_D455_Front.rig"):
         assert any(key in e for e in errors), key
 
 

@@ -4,7 +4,10 @@ Positions are solved afterwards by `layout.solver.solve_layout`; a layout that c
 the manifest resample the spec with the next attempt number (new, but still reproducible, sub-seed).
 """
 
-from ..config.schema import ceiling_range_m, detector_face_offset, footprint_m, max_sid
+import copy
+import random
+
+from ..config.schema import ceiling_range_m, footprint_m
 from .distributions import delta_e, int_range, jitter_color, separate_color, truncated_normal, uniform, weighted_choice
 
 
@@ -40,11 +43,21 @@ def _sample_floor(rng, mat, kind):
 def _sample_equipment_finish(rng, mat):
     eq, glare = mat["equipment"], mat["glare_levels"][mat["glare"]]
     return {"glare": mat["glare"], "body_color": rng.choice(eq["body_colors"]),
-            "accent_color": rng.choice(eq["accent_colors"]),
+            "panel_color": rng.choice(eq["panel_colors"]), "base_color": rng.choice(eq["base_colors"]),
+            "seam_color": eq["seam_color"], "grip_color": eq["grip_color"], "hose_color": eq["hose_color"],
             "body_roughness": _r(uniform(rng, glare["roughness"]), 3),
             "clearcoat": _r(uniform(rng, glare["clearcoat"]), 3),
-            "metal_roughness": _r(uniform(rng, eq["metal_roughness"]), 3),
-            "metal_color": eq["metal_color"], "detector_front_color": eq["detector_front_color"]}
+            "metal_roughness": _r(uniform(rng, eq["metal_roughness"]), 3), "metal_color": eq["metal_color"],
+            "detector_front_color": eq["detector_front_color"]}
+
+
+def _apply_fixed_layout(spec, fixed):
+    """variations.fixed_layout: replace sampled layout values (nested mappings are merged)."""
+    for key, value in copy.deepcopy(fixed).items():
+        if isinstance(value, dict):
+            spec[key].update(value)
+        else:
+            spec[key] = value
 
 
 def _sample_props(rng, props_cfg):
@@ -74,9 +87,7 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
                                                          "lighting", "props"))
     length, width = footprint_m(room)
     cr = room["changing_room"]
-    ws, tube, marker = eq["wall_stand"], eq["tube_stand"], eq["floor_marker"]
-
-    sid_hi = min(tube["sid_m"][1], max_sid(eq, width))
+    ws, marker = eq["wall_stand"], eq["floor_marker"]
     # --- layout (lrng) ---
     layout_seed = lrng.randrange(1 << 31)
     ceiling = _r(uniform(lrng, ceiling_range_m(room)), 3)
@@ -88,7 +99,6 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
         detector_side = "right" if corner == "north" else "left"
     entrance_wall = weighted_choice(lrng, var["entrance_wall"])
     support = weighted_choice(lrng, var["patient_support"])
-    column_type = weighted_choice(lrng, var["tube_column_type"])
     panel_size = weighted_choice(lrng, light["panels"]["size_weights"])
     panel_count = int_range(lrng, light["panels"]["count_exam"])
     entrance = {"width_m": _r(uniform(lrng, room["entrance"]["width_m"]), 3),
@@ -102,15 +112,9 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
                 "hooks": int_range(lrng, props["changing_room"]["hook_count"])}
     equipment = {
         "detector_center_height_m": _r(uniform(lrng, ws["detector_center_height_m"]), 3),
-        "wall_stand_column_height_m": _r(uniform(lrng, ws["column_height_m"]), 3),
         "detector_x_u": lrng.random(),
-        "top_bar": lrng.random() < eq["handles"]["p_top_bar"],
-        "sid_m": _r(uniform(lrng, [tube["sid_m"][0], sid_hi]), 3),
-        "rail_length_m": _r(uniform(lrng, tube["rail_length_m"]), 3),
-        "rail_shift_u": lrng.random(),
-        "tube_column_height_m": _r(uniform(lrng, tube["column_height_m"]), 3),
+        "sid_m": float(eq["sid_m"][eq["exam"]]),
         "stand_gap_m": _r(uniform(lrng, marker["stand_gap_m"]), 3),
-        "detector_face_offset_m": _r(detector_face_offset(eq)),
     }
     wanted_props, cable_runs = _sample_props(lrng, props)
     # --- appearance (rng) ---
@@ -131,7 +135,6 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
         "changing_room_corner": corner,
         "entrance_wall": entrance_wall,
         "patient_support": support,
-        "tube_column_type": column_type,
         "cct_class": cct_class,
         "cct_k": _r(uniform(rng, light["cct_k"][cct_class]), 0),
         "lux_target": _r(truncated_normal(rng, lux["mean"], lux["sd"], lux["min"], lux["max"]), 1),
@@ -148,6 +151,10 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
         "cable_runs": cable_runs,
         "support_color": None, "support_pad_color": None,
     }
+    if var.get("fixed_layout") and not spec["layout_randomized"]:
+        _apply_fixed_layout(spec, var["fixed_layout"])
+    look = random.Random(f"{room_seed}:light_look")
+    spec["lighting_type"], spec["contrast"] = weighted_choice(look, var["lighting_type"]), weighted_choice(look, var["contrast"])
     spec["walls"] = _sample_walls(rng, mat, spec["wall_finish"])
     spec["floor"] = _sample_floor(rng, mat, spec["floor_material"])
     min_de = float(mat.get("min_floor_wall_delta_e", 0.0))
@@ -165,7 +172,7 @@ def sample_spec(cfg: dict, index: int, room_id: str, rng, attempt: int, room_see
     spec["equipment"]["tape_color"] = separate_color(tape, spec["floor"]["color"], float(marker.get("min_floor_delta_e", 0.0)))
     if spec["equipment"]["tape_color"] != tape:
         spec["equipment"]["tape_color_sampled"] = tape    # before the tape / floor contrast correction
-    if support != "none":
+    if support == "stretcher":
         sup = props["patient_support"][support]
         spec["support_color"] = rng.choice(sup["colors"])
         spec["support_pad_color"] = rng.choice(sup["pad_colors"])

@@ -8,10 +8,17 @@ walk_speed_mps: 0.9           # patient walking pace (2026-11-26: was null = beh
 idle_s:
   outside: 2.0                # standing outside after being loaded
   check_in: 0.0               # 0 = walk straight through the check-in room
-  entrance_marker: 2.0        # on the entrance marker just inside the X-ray room
+  entrance_marker: 0.0        # on the entrance marker just inside the X-ray room (0 = walk on to the detector without a stop)
   detector_marker: 1.5        # on the detector marker, facing the detector, before the first projection
-  exit_marker: 1.0            # back on the entrance (door) marker before leaving
+  exit_marker: 0.0            # back on the entrance (door) marker before leaving (0 = walk out without a stop)
   end: 1.5                    # outside after leaving
+
+# Detector and tube start at park_height_m. When the patient stands at the detector marker, both move together to the height
+# of the patient's chest (vertebra T7 of the standing patient), within the machine's travel; the front camera moves along.
+detector:
+  move: true                  # false: at the patient's height from the start
+  park_height_m: 1.55
+  move_s: 3.0                 # duration of the movement
 
 task_timeout_s: 90            # a walk / turn / pose that takes longer is an error (patient stuck)
 arrive_tolerance_m: 0.25      # a walk ending further than this from its target is an error
@@ -27,4 +34,14 @@ fov_light:                    # collimator field light; rooms carry it (Collimat
   field_cm: [35, 43]          # lit field at the SID (IES profile: a sharp rectangle like a real collimator light)
   intensity: 150000           # DiskLight intensity (nits)
   color: [1.0, 0.96, 0.82]
+  target:                     # crosshair, ring and laser line in the lit field (sdg_xray/fov_target.py; baked humans)
+    enabled: true
+    line_cm: 0.45             # line width on the patient
+    ring_cm: 5.0              # radius of the centre ring at the SID; 0 = none
+    color: [0.015, 0.015, 0.02]
+    laser: true               # red horizontal positioning line
+    laser_line_cm: 0.25
+    laser_color: [1.0, 0.05, 0.05]
+    laser_width_share: 1.25   # length relative to the field width
+    laser_offset_cm: 0.8      # above the centre, so the crosshair stays visible
   intensity_override: null    # set to change the brightness of the room's own FOV light for this run

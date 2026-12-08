@@ -26,22 +26,24 @@ a referencing scene, use the `Viewer_Entrance` camera instead.
 /Room
 ├── Shell/{Floor, Ceiling, Walls/{South_*, North_*, West_* (connecting-door opening), East_*},
 │          Doors/Entrance/{JambL, JambR, Head, Leaf}}            entrance = the check-in room's outer door
-├── CheckIn/{Floor, Ceiling, Walls/{West_*, Outer_*, Inner_*}, Door (connecting door), Bench, Hooks/Hook_*,
-│           GownShelf/{Board, Gown_*}, Mirror?, Chair?}           outside the footprint (x < 0)
+├── CheckIn/{Floor, Ceiling, Walls/{West_*, Outer_*, Inner_*}, Door (connecting door), CheckInMonitor,
+│           Bench?, Hooks?, GownShelf?, Mirror?, Chair?}          outside the footprint (x < 0)
 ├── Equipment/
-│   ├── WallStand/{Base, Column, ColumnTrim, TopCap,
-│   │             Carriage/{Sleeve, Detector/{Housing, ActiveArea, Handles/{Handle_L, Handle_R, Handle_Top?, Standoff_*}}}}
-│   └── TubeStand/{Rail/{Track, EndStop*}, CeilingRail?,
-│                 Carriage/{Base, Column, TopGuide?, Arm/{Sleeve, Beam, TubeHead/{Housing, EndCap*,
-│                 Collimator/{Body, LightWindow, Knobs, Handle, FOVLight}, FocalSpot}}}}
+│   ├── WallStand/{Base, BaseCollar, Column, Cap, Badge, …,
+│   │             Carriage/{Link, Detector/{Housing, ActiveArea, Handles/{Handle_L, Handle_R, OverheadArm?}}}}
+│   ├── TubeStand/{Rail/{Track, Guide*, EndCap*},
+│   │             Carriage/{BaseCover, Column, Cap, Badge, CableLoop, …, Arm/{Beam, Neck, SupplyHose, TubeHead/{Housing, TubeEnd*,
+│   │             Collimator/{Body, LightWindow, Knob*, CameraPod, FOVLight}, Console/{Screen, HandleLoop, …}, FocalSpot}}}}
+│   ├── Table/{Plinth, Pedestal*, DetectorTray, Top, Pedal*, Badge, …}
+│   └── SystemCabinet, AutonomousMonitor
 ├── Corridor/{Floor/FloorSlab, Light/RectLight}                     outside the entrance (room.yaml corridor)
 ├── Markers/{Frame/{Outline*, CenterLine, Footprints}, PatientStand, EntranceFrame/{Outline*, Footprints}, EntranceStand}
-├── Props/{Table|Stretcher, GeneratorCabinet01, LeadScreen01, ApronRack01/{Apron_*}, Chair01, WasteBin01, StepStool01, CableRun_*}
-├── Lights/{Panel_01…, Panel_Changing}/{Frame, Diffuser, RectLight}
+├── Props/{Stretcher?, LeadScreen01, ApronRack01/{Apron_*}, Chair01, Chair02, CableRun_*}
+├── Lights/{Panel_01…, Panel_Changing}/{Frame, Diffuser, RectLight (only when on)}, Lamp_*/Head/RectLight (directional)
 ├── Cameras/{CeilingCam_FarLeft, CeilingCam_FarRight, CeilingCam_CheckIn, Viewer_Entrance, *_Housing/{Head/{Body, LensRing}, Arm, CeilingPlate},
 │            RealSense_D455_<Front|Left|Right|Top>/{RealSense_D455_<…>_RGB, RealSense_D455_<…>_Depth},
 │            RealSense_D455_<…>_Mount/{Head/{Body, Lens0, Lens1}, Column, Plate, Hub, Leg0-2 | Post, Foot, Arm, Hanger}}
-└── Looks/  Floor, Wall, Ceiling, EquipBody, EquipAccent, Metal, DetectorFront, Tape, Footprints, DoorLeaf, …
+└── Looks/  Floor, Wall, Ceiling, EquipBody, EquipPanel, EquipBase, EquipSeam, Badge, Metal, DetectorFront, Tape, Footprints, DoorLeaf, …
 ```
 
 ### Moving parts
@@ -49,7 +51,7 @@ a referencing scene, use the `Viewer_Entrance` camera instead.
 | Prim | Op | Meaning | Limits |
 |---|---|---|---|
 | `WallStand/Carriage` | translate z | detector centre height | `sdg:travel_min/max` |
-| `TubeStand/Carriage` | translate x (stand frame) | position along the rail | `sdg:travel_min/max` |
+| `TubeStand/Carriage` | translate x (stand frame) | position along the rail, + = towards the detector (shorter SID) | `sdg:travel_min/max` |
 | `TubeStand/Carriage/Arm` | translate z | tube centre height | `sdg:travel_min/max` |
 | `…/Arm/TubeHead` | (add rotate) | focal spot, +Y = beam direction | |
 
@@ -92,11 +94,11 @@ name so Isaac's viewport camera menu shows which camera it is:
 
 Front, Left and Right are **portrait**: the camera prim stays upright and the image is tall (the D455 body is
 drawn on its side, as it would be mounted). Top is **landscape** and looks down; its image width runs along
-the detector wall and the image top points away from the detector. Every camera aims at the patient on the floor
+the detector wall and the image top points away from the detector. Every camera views the patient on the floor
 marker and has `focusDistance` = the distance to that point, with `fStop` = 0 (no depth-of-field blur).
 
 Rig attributes: `sdg:rig` (`d455`), `sdg:mount`, `sdg:attached_to` (`floor` / `tube_head` /
-`wall_stand_carriage`), `sdg:orientation`, `sdg:target`, `sdg:depth_range_m`. Stream attributes:
+`wall_stand` / `wall_stand_carriage`), `sdg:orientation`, `sdg:target`, `sdg:depth_range_m`. Stream attributes:
 `sdg:stream`, `sdg:resolution`, `sdg:fov_h_deg`, `sdg:fov_v_deg`.
 
 **The big grey movie-camera shapes in the Isaac viewport are not the cameras' geometry.** Isaac draws an icon
@@ -108,12 +110,12 @@ The hardware is under `RealSense_D455_<…>_Mount` (label `camera_stand`; the bo
 
 | Camera | Mount | Hardware |
 |---|---|---|
-| `RealSense_D455_Left` / `RealSense_D455_Right` | floor, 1.4 m from the detector centre, lens 1.0 m | tripod: 3 legs + centre column (legs and column have colliders) |
-| `RealSense_D455_Front` | top of the tube housing | bracket post (no collider) |
-| `RealSense_D455_Top` | detector housing top | post + arm reaching 0.2 m out from the detector face (no collider) |
+| `RealSense_D455_Left` / `RealSense_D455_Right` | floor, 1.4 m beside the detector centre, 0.4 m in front of it, lens 1.0 m | tripod: 3 legs + centre column (legs and column have colliders) |
+| `RealSense_D455_Front` | right side of the source | sits in the collimator's camera pod (no collider) |
+| `RealSense_D455_Top` | wall-stand column | post + arm reaching 0.2 m in front of the detector (no collider) |
 
 The cameras are fixed prims (not children of the equipment). `isaac/compose_scene.py` shifts
-`RealSense_D455_Top` / `RealSense_D455_Front` together with the detector / tube when it sets their height. If you move
+`RealSense_D455_Front` together with the tube when it sets its height; `RealSense_D455_Top` is on the column and stays. If you move
 the carriage yourself, move the rigs with `sdg:attached_to` by the same amount. A body asset can
 replace the primitive body: `sensors.d455.asset` (e.g. Isaac Sim's `rsd455.usd`), referenced at
 `RealSense_D455_<…>_Mount/Head/Body`.
@@ -121,14 +123,14 @@ replace the primitive body: `sensors.d455.asset` (e.g. Isaac Sim's `rsd455.usd`)
 ## 3.3 Physics and semantics
 
 * `UsdPhysics.CollisionAPI` + `MeshCollisionAPI` (`convexHull`) on every solid mesh (static
-  colliders). Decals, door handles, hooks, light frames and cable posts have no collider.
+  colliders). Decals, seams, screens, hoses, the console handle, door handles and light frames have no collider.
   `export.physics.props_rigid_body: true` makes props dynamic (`RigidBodyAPI`).
 * Class labels are written in both Isaac formats: `SemanticsAPI:Semantics`
   (`semantic:Semantics:params:semanticData`) and `SemanticsLabelsAPI:class`
   (`semantics:labels:class`). Classes include: `floor, ceiling, wall, door, bench, coat_hook, shelf,
   gown, mirror, wall_stand, wall_detector, detector_active_area, detector_handle, xray_tube_stand,
   tube_rail, xray_tube, collimator, floor_marker, light_panel, chair, lead_apron, lead_screen, cabinet,
-  waste_bin, step_stool, table, stretcher, cable`. The full prim → label map is in `<id>.json → semantic_labels`.
+  monitor, tube_console, table, stretcher, cable`. The full prim → label map is in `<id>.json → semantic_labels`.
 
 ## 3.4 Validation (`scripts/validate_usd.py`, also after every build)
 
@@ -138,7 +140,7 @@ replace the primitive body: `sensors.d455.asset` (e.g. Isaac Sim's `rsd455.usd`)
 | required prims (shell, doors, check-in room, wall stand + handles + active area, tube stand + rail + head, PatientStand) | error |
 | at least one RectLight; every texture file exists | error |
 | every mesh has a material | error |
-| colliders present (warning when fewer than half the meshes, camera hardware not counted) | error / warning |
+| colliders present (warning when fewer than a quarter of the meshes, camera hardware not counted) | error / warning |
 | semantic classes floor, wall, wall_detector, detector_handle, xray_tube, floor_marker, door | error |
 | world bounds inside footprint + walls + check-in room + outward entrance swing; floor top at z = 0 (room frame) | error |
 | root placement turns the entrance's outward normal onto `door_facing` | error |
@@ -151,6 +153,7 @@ Parts replaced by an `asset:` override skip their procedural-only checks.
 Each panel is a `UsdLux.RectLight` (`normalize = false`, `exposure = 0`, `enableColorTemperature`,
 `colorTemperature = K`) 17 mm below the ceiling, emitting down. A slightly emissive diffuser mesh
 only gives the panel its look. `photometry.py` integrates the direct illuminance of all exam panels
+that are on (plus the aimed lamps)
 over a 20 cm floor grid and solves the panel luminance `L` (written as `intensity`, in nits per the
 UsdLux convention) so that
 

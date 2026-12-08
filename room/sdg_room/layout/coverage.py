@@ -15,7 +15,6 @@ from collections import deque
 import numpy as np
 
 from .geometry import Rect
-from .solver import collimator_front, transform_rect
 
 GROUPS = ("marker", "walk_path", "walk_feet", "support", "room")
 
@@ -96,8 +95,9 @@ def patient_points(spec: dict, cfg: dict) -> dict:
     if sup:
         r = Rect.from_list(sup["rect"])
         z = sup["size_m"][2] + 0.2
-        groups["support"] = [[x, y, z] for x in np.linspace(r.x0 + 0.15, r.x1 - 0.15, 4)
-                             for y in (r.cy - r.sy / 4, r.cy + r.sy / 4)]
+        nx, ny = (4, 2) if r.sx >= r.sy else (2, 4)
+        groups["support"] = [[x, y, z] for x in np.linspace(r.x0 + r.sx / (4 if nx == 2 else 14), r.x1 - r.sx / (4 if nx == 2 else 14), nx)
+                             for y in np.linspace(r.y0 + r.sy / (4 if ny == 2 else 14), r.y1 - r.sy / (4 if ny == 2 else 14), ny)]
     else:
         groups["support"] = []
 
@@ -116,16 +116,18 @@ def _box(rect: Rect, z0, z1):
 
 def occluders(spec: dict, cfg: dict) -> np.ndarray:
     """Axis-aligned 3-D boxes (room frame) of everything that can hide the patient from a camera."""
-    lay, eq_cfg = spec["layout"], cfg["equipment"]
+    lay = spec["layout"]
     H = spec["ceiling_height_m"]
     eq = lay["equipment"]
     boxes = []
     heights = {p["name"]: p["size_m"][2] for p in lay.get("props", [])}
     if lay.get("patient_support"):
         heights[lay["patient_support"]["kind"]] = lay["patient_support"]["size_m"][2]
-    heights.update(bench=0.46, changing_chair=0.85)
+    if eq.get("cabinet"):
+        heights["system_cabinet"] = eq["cabinet"]["size_m"][2]
+    heights.update(bench=0.46, changing_chair=0.85, tube_rail=cfg["equipment"]["tube_stand"]["rail_size_m"][1])
     for name, rect in lay["obstacles"].items():
-        if name in ("wall_stand", "tube_stand") or name.startswith("camera_stand_"):
+        if name in ("wall_stand", "tube_stand", "tube_head") or name.startswith("camera_stand_"):
             continue
         z1 = H if name.startswith("partition") or name == "wall_conduit" else heights.get(name, 1.0)
         boxes.append(_box(Rect.from_list(rect), 0.0, z1))
@@ -135,34 +137,7 @@ def occluders(spec: dict, cfg: dict) -> np.ndarray:
         x, y, z = stand["position"]
         boxes.append(_box(Rect.centered(x, y, 0.15, 0.15), z - 0.05, z + 0.05))
 
-    # wall stand: column (to its top) + detector housing around the carriage height
-    ws, ws_cfg, det = eq["wall_stand"], eq_cfg["wall_stand"], eq_cfg["detector"]
-    (ox, oy), yaw = ws["origin"], ws["yaw_deg"]
-    cw, cd = ws_cfg["column_size_m"]
-    gap = ws_cfg["wall_gap_m"]
-    hw, hh, hd = det["housing_size_m"]
-    h = ws["detector_center_height_m"]
-    boxes.append(_box(transform_rect(Rect(-cw / 2, gap, cw / 2, gap + cd), ox, oy, yaw), 0.0, ws["column_height_m"]))
-    boxes.append(_box(transform_rect(Rect(-hw / 2, gap + cd, hw / 2, gap + cd + hd), ox, oy, yaw), h - hh / 2, h + hh / 2))
-
-    # tube stand: carriage + column, arm + tube head around the tube height
-    ts, t_cfg = eq["tube_stand"], eq_cfg["tube_stand"]
-    (ox, oy), yaw = ts["origin"], ts["yaw_deg"]
-    cx, ro = ts["carriage_x_m"], t_cfg["rail_offset_m"]
-    colw, cold = t_cfg["column_size_m"]
-    col_top = H if ts["column_type"] == "floor_ceiling" else ts["column_height_m"] + 0.15
-    boxes.append(_box(transform_rect(Rect(cx - colw / 2, ro - cold / 2, cx + colw / 2, ro + cold / 2), ox, oy, yaw),
-                      0.0, col_top))
-    hl, hr = t_cfg["housing_length_m"], t_cfg["housing_radius_m"]
-    ch = t_cfg["collimator_size_m"][2]
-    f_off = ts["focal_offset_m"]
-    # thin horizontal arm from the column to the tube head (a long arm in a wide room must not act as a wall)
-    aw, ah = t_cfg["arm_size_m"]
-    arm = Rect(cx - aw / 2 - 0.03, ro, cx + aw / 2 + 0.03, max(ro, f_off - hr))
-    boxes.append(_box(transform_rect(arm, ox, oy, yaw), h - ah / 2 - 0.15, h + ah / 2 + 0.03))   # incl. sleeve
-    # tube housing + collimator around the focal spot
-    head = Rect(cx - hl / 2 - 0.03, f_off - hr, cx + hl / 2 + 0.03, f_off + collimator_front(t_cfg))
-    boxes.append(_box(transform_rect(head, ox, oy, yaw), h - max(hr, ch / 2) - 0.05, h + max(hr, ch / 2)))
+    boxes += eq["occluders"]                 # wall stand and tube stand parts (solver)
     return np.array(boxes, dtype=float).reshape(-1, 6)
 
 

@@ -27,7 +27,9 @@ collision:
 behavior:
   blink: {enabled: true, interval_s: [2.0, 6.0], close_s: 0.1, shut_s: 0.04, open_s: 0.2, double_share: 0.12}
   gaze: {enabled: true, interval_s: [1.2, 3.5], range: 0.35}      # range: share of the baked look_* shapes
-  gestures: {enabled: true, probability: 0.8}                     # glance_left / _right, weight_shift, nod
+  # idle: gestures while waiting (glance_left, glance_right, weight_shift); without weight_shift the feet stay put, so the
+  # patient does not shuffle before walking. nod plays before a projection.
+  gestures: {enabled: true, probability: 0.8, idle: [glance_left, glance_right]}
 debug_hands: false                             # print each wrist's offset from the pose anchor vs the pose clip (tuning poses.yaml)
 debug_capture_dir: null                        # folder: PNG snapshots of the patient at each pose (debugging)
 debug_capture_every_step: false                # with debug_capture_dir: also capture after every step

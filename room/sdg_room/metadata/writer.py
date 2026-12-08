@@ -36,7 +36,7 @@ def write_room_metadata(path, spec: dict, build: dict, run_id: str, generator_ve
         "placement": build.get("placement"),
         "room": {"footprint_m": spec["footprint_m"], "ceiling_height_m": spec["ceiling_height_m"],
                  "wall_finish": spec["walls"], "floor": spec["floor"], "door_color": spec["door_color"]},
-        "lighting": {"cct_class": spec["cct_class"], "cct_k": spec["cct_k"], "panel_size": spec["panel_size"],
+        "lighting": {"type": spec["lighting_type"], "contrast": spec["contrast"], "cct_class": spec["cct_class"], "cct_k": spec["cct_k"], "panel_size": spec["panel_size"],
                      "panels": lay["panels"], "photometry": build["photometry"]},
         "equipment": {"detector_side": spec["detector_side"], "finish": spec["finish"], **eq},
         "anchors": {

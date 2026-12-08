@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from sdg_room.config import apply_overrides
+from sdg_room.config import NULL, apply_overrides
 from sdg_room.layout.geometry import Rect
 from sdg_room.sampling.manifest import build_room_spec
 
@@ -21,7 +21,7 @@ def test_objects_do_not_overlap(specs):
         rects = [(n, Rect.from_list(r)) for n, r in s["layout"]["obstacles"].items()]
         for i, (na, a) in enumerate(rects):
             for nb, b in rects[i + 1:]:
-                if {na, nb} <= {"wall_stand", "wall_conduit"}:
+                if {na, nb} in ({"wall_stand", "wall_conduit"}, {"tube_stand", "tube_rail"}):     # the column rides on the rail
                     continue
                 assert not a.overlaps(b), f"{s['id']}: {na} overlaps {nb}"
 
@@ -51,8 +51,7 @@ def test_detector_and_tube_face_each_other(specs):
         eq = s["layout"]["equipment"]
         det, focal = eq["detector"]["center"], eq["focal_spot"]
         assert det[0] == pytest.approx(focal[0])
-        assert abs(det[1] - focal[1]) == pytest.approx(eq["sid_m"], abs=1e-6)
-        assert eq["detector_wall"] != eq["tube_wall"]
+        assert abs(det[1] - focal[1]) + eq["detector"]["plane_depth_m"] == pytest.approx(eq["sid_m"], abs=1e-6)
         assert eq["detector_wall"] == ("north" if s["detector_side"] == "left" else "south")
 
 
@@ -76,15 +75,15 @@ def test_checkin_room_outside_the_xray_room_is_the_only_way_in(cfg, specs):
         else:
             assert ent["wall"] == cr["corner"] and it.x0 < ent["center"][0] < it.x1
         assert ent["width"] >= cfg["room"]["entrance"]["min_width_m"] - 1e-9
-        assert Rect.from_list(cr["bench"]["rect"]).inside(it)
         assert lay["walk_ok"] and lay["walk_start"] == cr["point_outside"]
 
 
 def test_other_footprints_solve(cfg):
-    for ft in ([20, 10], [15, 7.5]):
+    for ft in ([20, 12], [24, 20]):
         c = apply_overrides(cfg, {"room.footprint_ft": ft})
         s = build_room_spec(c, 0)
         assert s["footprint_m"][0] == pytest.approx(ft[0] * 0.3048, abs=1e-3)
+        assert (s["layout"]["patient_support"] is None) == (ft[1] < 17.65)      # the table needs 5.38 m along the beam
 
 
 def test_entrance_marker_inside_the_room_facing_in_and_clear_of_props(specs):
@@ -113,8 +112,9 @@ def test_tape_contrasts_with_the_floor(specs, cfg):
 def _geometry(layout):
     """Layout without the appearance values stored in it (colours)."""
     import json
-    skip = ("marker", "patient_support", "changing_room")
-    return json.dumps({k: v for k, v in layout.items() if k not in skip}, sort_keys=True)
+    skip = ("marker", "patient_support", "changing_room", "cable_runs")
+    return json.dumps({k: [{a: b for a, b in i.items() if a not in ("color", "aprons")} for i in v] if k == "props" else v
+                       for k, v in layout.items() if k not in skip}, sort_keys=True)
 
 
 def test_fixed_layout_same_geometry_varied_appearance(cfg):
@@ -124,8 +124,11 @@ def test_fixed_layout_same_geometry_varied_appearance(cfg):
     assert len({_geometry(s["layout"]) for s in specs}) == 1
     assert len({(s["ceiling_height_m"], s["detector_side"], s["patient_support"]) for s in specs}) == 1
     assert len({(s["walls"]["color"], s["floor"]["color"], s["cct_k"], s["lux_target"]) for s in specs}) == 6
+    # the fixed layout does not depend on the seeds; without it the layout is sampled from layout_seed
     other = build_room_spec(apply_overrides(cfg, {"variations.layout_seed": 7}), 0)
-    assert _geometry(other["layout"]) != _geometry(specs[0]["layout"])
+    assert _geometry(other["layout"]) == _geometry(specs[0]["layout"])
+    free = build_room_spec(apply_overrides(cfg, {"variations.layout_seed": 7, "variations.fixed_layout": NULL}), 0)
+    assert _geometry(free["layout"]) != _geometry(specs[0]["layout"])
 
 
 def test_randomized_layout_option(cfg):

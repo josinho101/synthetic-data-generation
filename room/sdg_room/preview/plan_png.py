@@ -52,8 +52,6 @@ def render_plan(spec: dict, path, px_per_m: int = 160, wall_t: float = 0.12) -> 
     for name, r in lay["keepouts"].items():
         if name == "beam_corridor":
             rect(r, _COLORS["corridor"] + (170,))
-        elif name == "tube_rail":
-            rect(r, _COLORS["rail"] + (150,))
         elif "swing" in name:
             rect(r, _COLORS["swing"] + (120,))
     # door openings (gap in the wall drawn in door colour)
@@ -75,7 +73,8 @@ def render_plan(spec: dict, path, px_per_m: int = 160, wall_t: float = 0.12) -> 
         rect(Rect(dx - half, door["plane"][0], dx + half, door["plane"][1]), _COLORS["door"])
     it = Rect.from_list(cr["interior"])
     label("CHECK-IN", it.cx, it.cy + 0.15, f=font)
-    rect(cr["bench"]["rect"], _COLORS["bench"])
+    if cr.get("bench"):
+        rect(cr["bench"]["rect"], _COLORS["bench"])
     if cr.get("chair"):
         rect(cr["chair"]["rect"], _COLORS["prop"])
 
@@ -83,9 +82,15 @@ def render_plan(spec: dict, path, px_per_m: int = 160, wall_t: float = 0.12) -> 
     rect(eq["wall_stand"]["footprint"], _COLORS["wall_stand"])
     fp = Rect.from_list(eq["wall_stand"]["footprint"])
     label("WALL STAND", fp.cx, fp.cy)
-    rect(eq["tube_stand"]["footprint"], _COLORS["tube_stand"])
+    rect(eq["tube_stand"]["rail"], _COLORS["rail"])
+    for box in eq["occluders"][2:]:                  # carriage, column, arm, tube head, collimator, console
+        rect(Rect(box[0], box[1], box[3], box[4]), _COLORS["tube_stand"])
     tp = Rect.from_list(eq["tube_stand"]["footprint"])
-    label("TUBE", tp.cx, tp.cy)
+    label("TUBE STAND", tp.cx, tp.y0 - 0.10)
+    if eq.get("cabinet"):
+        r = Rect.from_list(eq["cabinet"]["rect"])
+        rect(r, _COLORS["wall_stand"] + (110,))
+        label("CABINET", r.cx, r.cy)
     m = lay["marker"]
     rect(m["outline"], None, outline=_COLORS["marker"], w=3)
     sx, sy = m["stand_point"]
@@ -149,6 +154,6 @@ def render_plan(spec: dict, path, px_per_m: int = 160, wall_t: float = 0.12) -> 
         rect(Rect.centered(x, y, pw, ph), None, outline=_COLORS["panel"] + (255,), w=2)
     title = (f"{spec['id']}  {L:.2f} x {W:.2f} m  ceiling {spec['ceiling_height_m']:.2f} m | walls {spec['wall_finish']} "
              f"| floor {spec['floor_material']} | {spec['cct_class']} {spec['cct_k']:.0f} K, {spec['lux_target']:.0f} lux "
-             f"| detector {spec['detector_side']} | SID {eq['sid_m']:.2f} m")
+             f"{spec['lighting_type']} {spec['contrast']} contrast | SID {eq['sid_m']:.2f} m")
     d.text((10, height - 45), title, fill=_COLORS["text"], font=font)
     img.save(path)

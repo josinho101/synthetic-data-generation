@@ -17,8 +17,9 @@ What it does:
                   (the synthetic humans face -Y, PatientStand's local -Y points at the detector)
   detector and tube heights are set to the human's T7 landmark height (PA chest centre) unless
   --detector-height is given; values are clamped to the travel limits stored on the room prims (sdg:travel_*).
-  RGB-D exam cameras mounted on the moved parts (sdg:attached_to = wall_stand_carriage / tube_head, e.g.
-  RealSense_D455_Top, RealSense_D455_Front) and their mounts (<name>_Mount) are shifted by the same height change.
+  RGB-D exam cameras mounted on the moved parts (sdg:attached_to = tube_head: RealSense_D455_Front; or
+  wall_stand_carriage: mount detector_top) and their mounts (<name>_Mount) are shifted by the same height change.
+  RealSense_D455_Top sits on the wall-stand column and keeps its height.
 """
 
 import argparse
@@ -91,6 +92,30 @@ def _shift_attached(stage, room_prim, attached_to, dz):
     return moved
 
 
+def detector_height(stage, room_prim="/World/Room"):
+    """Current height (m) of the detector centre, or None (no procedural wall stand)."""
+    carriage = stage.GetPrimAtPath(f"{room_prim}/{CARRIAGE}")
+    return _translate_z(carriage) if carriage else None
+
+
+def set_detector_height(stage, height, room_prim="/World/Room"):
+    """Detector and tube to `height` (clamped to their travel), with the exam cameras mounted on them.
+    -> (height reached, cameras moved), or (None, []) without a procedural wall stand."""
+    carriage, arm = stage.GetPrimAtPath(f"{room_prim}/{CARRIAGE}"), stage.GetPrimAtPath(f"{room_prim}/{ARM}")
+    if not carriage:
+        return None, []
+    h = _clamp(carriage, float(height))
+    dz = h - _translate_z(carriage)
+    _set_translate_z(stage, carriage.GetPath(), h)
+    moved = _shift_attached(stage, room_prim, "wall_stand_carriage", dz)
+    if arm:
+        a = _clamp(arm, h)
+        dz = a - _translate_z(arm)
+        _set_translate_z(stage, arm.GetPath(), a)
+        moved += _shift_attached(stage, room_prim, "tube_head", dz)
+    return h, moved
+
+
 def compose(room_usd, out, human_usd=None, detector_height=None, room_prim="/World/Room"):
     out = Path(out).resolve()
     stage = Usd.Stage.CreateNew(str(out))
@@ -131,20 +156,8 @@ def compose_into(stage, room_usd, human_usd=None, detector_height=None, room_pri
         if height is None:
             height = _chest_height(human_usd)
     if height is not None:
-        carriage = stage.GetPrimAtPath(f"{room_prim}/{CARRIAGE}")
-        arm = stage.GetPrimAtPath(f"{room_prim}/{ARM}")
-        if carriage:
-            h = _clamp(carriage, float(height))
-            moved = []
-            with Usd.EditContext(stage, stage.GetEditTarget()):
-                dz = h - _translate_z(carriage)
-                _set_translate_z(stage, carriage.GetPath(), h)
-                moved += _shift_attached(stage, room_prim, "wall_stand_carriage", dz)
-                if arm:
-                    a = _clamp(arm, h)
-                    dz = a - _translate_z(arm)
-                    _set_translate_z(stage, arm.GetPath(), a)
-                    moved += _shift_attached(stage, room_prim, "tube_head", dz)
+        h, moved = set_detector_height(stage, height, room_prim)
+        if h is not None:
             info["detector_height_m"] = round(h, 4)
             if moved:
                 info["cameras_moved_with_equipment"] = moved

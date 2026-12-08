@@ -16,27 +16,45 @@ max_layout_attempts: 50         # a room whose layout cannot be solved is resamp
 randomize_layout: false
 layout_seed: null
 
+# The default room: these layout values replace the sampled ones while randomize_layout is false, so changing other
+# settings never reshuffles the room. u = position of a door along its wall (0..1). null = use the sampled layout.
+fixed_layout:
+  entrance_wall: west
+  panel_size: "2x4"
+  entrance: {width_m: 1.135, open_angle_deg: 48.5, hinge: lo, u: 0.7718}
+  changing_room: {length_m: 1.339, depth_m: 1.344, door_width_m: 0.857, door_open_angle_deg: 96.8, hinge: lo, u: 0.5599}
+  equipment: {detector_center_height_m: 1.322, stand_gap_m: 0.253}
+
 # Detector (wall bucky) wall, seen from the entrance end of the room looking into the room (+X):
-#   left = north wall (y = width), right = south wall (y = 0). The tube rail goes on the other long wall.
+#   left = north wall (y = width), right = south wall (y = 0).
 detector_side: {left: 50, right: 50}   # used only with equipment.wall_stand.wall: sampled
 
 # The check-in / changing room is OUTSIDE the X-ray room, against its entrance-end wall (x < 0), in the
-# north (y = width) or south (y = 0) corner. The patient enters the check-in room from the corridor, then
+# north (y = width) or south (y = 0) corner (south: the tube rail, always at the right of a patient facing the detector,
+# then stands at the far end of the room and not in the patient's way). The patient enters the check-in room from the corridor, then
 # walks into the X-ray room through the connecting door in the shared wall (the only way in).
-changing_room_corner: {north: 50, south: 50}
+changing_room_corner: {north: 0, south: 100}
 
 # Entrance = outer door of the check-in room (from the corridor): on its west wall, or on its outer side wall
 # (in line with the X-ray room's north / south wall). Falls back to the other wall when it does not fit.
 entrance_wall: {west: 60, side: 40}
 
+# Room materials (docs/synthetic-room.md, A7). To force one, give the others weight 0, e.g.
+#   --set 'variations.wall_finish={white: 1}' --set 'variations.floor_material={vinyl: 1}'
 wall_finish: {white: 35, beige: 25, gray: 25, tiled: 15}
 floor_material: {vinyl: 45, tile: 35, concrete: 20}
 
 # Light colour temperature class -> K is drawn uniformly inside the class range (lighting.yaml)
-cct_class: {warm: 25, neutral: 45, cool: 30}
+# Default: bright white light (cool; "neutral" from 3500 K still looks yellowish). docs/synthetic-room.md (A6) asks for equal shares over a dataset: {warm: 1, neutral: 1, cool: 1}
+# Warm light only:  --set 'variations.cct_class={warm: 1}'
+cct_class: {warm: 0, neutral: 0, cool: 1}
 
-# Table / stretcher in the exam area (at most one of them)
-patient_support: {none: 40, table: 30, stretcher: 30}
+# diffuse = ceiling panels only; directional = part of the light comes from small aimed ceiling lamps (lighting.yaml)
+# Default: even, bright ceiling light. The doc's equal shares: lighting_type {diffuse: 1, directional: 1},
+# contrast {low: 1, medium: 1, high: 1}
+lighting_type: {diffuse: 1, directional: 0}
+# low = soft, minimal shadows; medium; high = strong shadows
+contrast: {low: 1, medium: 0, high: 0}
 
-# Tube column: floor-mounted only, or floor-to-ceiling column with a ceiling guide rail
-tube_column_type: {floor: 60, floor_ceiling: 40}
+# table = the PACE ET elevating table on the beam line; stretcher = a mobile stretcher wherever it fits; none
+patient_support: {none: 0, table: 100, stretcher: 0}

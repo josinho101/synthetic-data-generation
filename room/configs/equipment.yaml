@@ -1,51 +1,82 @@
 # -----------------------------------------------------------------------------
-# X-ray equipment: wall stand with flat-panel detector (wall bucky), patient grips,
-# floor-mounted tube stand on a rail, and the patient floor marker.
-# Dimensions are typical radiography values, NOT GE specifications: replace them with the
-# values from the product spec sheet when available.
-# Any part can be replaced by a real asset: set `asset: /path/to/part.usd` (meters, Z-up, origin
-# as described per part); the builder then references that file instead of drawing primitives.
+# X-ray machine: GE HealthCare Definium Pace Select ET ("PACE ET"), floor-mounted tube stand, wall stand, elevating
+# table and system cabinet, plus the patient floor marker.
+# Sources:
+#   [PIM]  GE pre-installation manual 5650146-8EN rev 4, sections 2.3 (component sizes) and 2.4 (room layouts)
+#          https://www.gehealthcare.com/content/dam/gehc/global/support/site-planning/documents/Definium-Pace-Select-ET-Preinstallation-Manual-PIM-5650146-8EN-4-ds-en.pdf
+#   [510k] FDA K242678 (travel ranges)  https://www.accessdata.fda.gov/cdrh_docs/pdf24/K242678.pdf
+#   [doc]  docs/synthetic-room.md
+#   [est]  estimate: not dimensioned in the manual, scaled from its drawings / the product photos
+# Any part can be replaced by a real asset: set `asset: /path/to/part.usd` (meters, Z-up, origin as described in
+# sdg_room/usd/pace_et.py); the builder then references that file instead of drawing the part.
 # -----------------------------------------------------------------------------
+exam: chest                     # chest | spine: picks the source-to-image distance below
+sid_m: {chest: 1.80, spine: 1.00}   # [doc] focal spot -> detector plane (inside the housing)
+
+branding:
+  enabled: true                 # logo plate on the columns, table and cabinet
+  logo: assets/quest-global-logo.png   # PNG with transparency; relative to room/ or absolute
+                                # (from https://www.questglobal.com/wp-content/uploads/2026/01/quest-global-logo.svg)
+  plate_color: "#23262b"        # dark plate behind the yellow logo; null = directly on the white cover
+
 wall_stand:
-  asset: null                   # origin: centre of the wall-stand base at the wall, +Y into the room
-  column_size_m: [0.18, 0.12]   # [width, depth]
-  column_height_m: [2.05, 2.25]
-  base_size_m: [0.55, 0.38, 0.02]
-  wall_gap_m: 0.02              # column distance from the wall
-  carriage_travel_m: [0.45, 1.80]   # detector centre height limits (adjustable height)
-  detector_center_height_m: [1.20, 1.60]   # sampled height for this room (standing chest)
+  asset: null                   # origin: on the wall at the stand centre, +Y into the room
+  back_gap_m: 0.204             # [PIM] wall -> back of the stand (minimum 204 mm)
+  length_m: 0.610               # [PIM] back of the base -> front of the detector housing
+  housing_to_column_m: 0.300    # [PIM] housing front -> column front
+  column_height_m: 2.138        # [PIM]
+  column_size_m: [0.242, 0.262] # [est] [width, depth]
+  cap_height_m: 0.111           # [est]
+  base_size_m: [0.36, 0.443, 0.10]  # [est]
+  carriage_travel_m: [0.29, 1.81]   # [PIM] height of the detector centre
+  detector_center_height_m: [1.20, 1.60]   # sampled with randomize_layout (default layout: variations.fixed_layout)
   x_margin_m: 0.45              # min distance of the stand centre from an end wall
   wall: opposite_checkin        # opposite_checkin: on the long wall away from the check-in room / connecting door;
                                 # sampled: variations.detector_side
-  placement: far_end            # far_end: as far from the connecting door as possible (tripods and stand stay out of
-                                # the patient's way in); random: sampled along the wall (old behaviour)
+  placement: far_end            # far_end: as far from the connecting door as the rail and the side cameras allow;
+                                # random: sampled along the wall
 
 detector:
-  housing_size_m: [0.52, 0.56, 0.09]   # [width, height, depth]
-  active_area_m: [0.43, 0.43]          # 17 x 17 in, drawn as a marking on the front face
+  housing_size_m: [0.620, 0.534, 0.131]   # [PIM] width; [est] height, depth
+  plane_depth_m: 0.058          # image plane behind the housing front: SID 1.80 m - camera 0.242 m in front of the focal
+                                # spot = 1.50 m camera -> housing [doc]
+  active_area_m: [0.43, 0.43]   # 17 x 17 in FlashPad, marked on the front together with the 3 AEC chambers
   aec_chambers: 3
 
-handles:                        # patient grips on the detector housing
-  side: true                    # vertical bars left and right of the housing
-  side_length_m: 0.32
-  bar_radius_m: 0.016
-  standoff_m: 0.05              # bar distance from the housing side
-  p_top_bar: 0.5                # horizontal bar above the housing
+handles:                        # patient grips at the sides of the detector housing
+  side_length_m: 0.42           # [est]
+  bar_radius_m: 0.015
+  standoff_m: 0.050             # how far the grip bows out beside the housing
+  overhead_arm: false           # arm rest above the detector for lateral views (GE accessory); it hides the patient from
+                                # the top camera
 
 tube_stand:
-  asset: null                   # origin: centre of the rail at the wall, +Y towards the detector
-  rail_length_m: [2.0, 3.0]
-  rail_size_m: [0.16, 0.03]     # [width, height]
-  rail_offset_m: 0.18           # rail centre line distance from the wall
-  column_size_m: [0.16, 0.16]
-  column_height_m: [1.95, 2.20] # floor column (floor_ceiling columns reach the ceiling)
-  carriage_size_m: [0.36, 0.30, 0.12]
-  arm_size_m: [0.10, 0.10]      # cross-section of the horizontal arm
-  arm_min_length_m: 0.15
-  housing_radius_m: 0.10        # tube housing (cylinder, axis along the rail)
-  housing_length_m: 0.42
-  collimator_size_m: [0.22, 0.16, 0.22]   # [width, depth towards detector, height]
-  sid_m: [1.50, 1.80]           # source-to-image distance; clipped to what fits in the room width
+  asset: null                   # origin: floor, rail centre; +X along the rail towards the detector, +Y to the beam line
+  rail_length_m: 2.726          # [PIM]
+  rail_size_m: [0.368, 0.095]   # [PIM] [width, height]
+  rail_travel_m: 2.090          # [PIM] travel of the column along the rail
+  beam_offset_m: 1.028          # [PIM] beam line (wall stand / table centre line) -> rear side of the rail
+  rail_wall_gap_m: 0.420        # [PIM] rear side of the rail -> wall, minimum
+  rail_end_gap_m: 0.204         # [PIM] rail end -> wall, minimum
+  height_m: 2.291               # [PIM]
+  column_size_m: [0.236, 0.251] # [est] [along the rail, across]
+  cap_height_m: 0.113           # [est]
+  carriage_size_m: [0.443, 0.490, 0.200]   # [est] cover over the rail [along, across, height]
+  focal_travel_m: [0.29, 1.85]  # height of the focal spot; follows the wall stand (auto tracking) [est]
+  arm_size_m: [0.115, 0.147, 0.50]         # [est] [width, height, length]
+  housing_size_m: [0.322, 0.235, 0.480]    # [PIM] 480; [est] rest: [along the arm, along the beam, tube axis]
+  housing_center_y_m: -0.015    # housing centre relative to the focal spot, along the beam
+  collimator:                   # [est] relative to the focal spot
+    front_m: 0.298              # focal spot -> front face
+    depth_m: 0.190
+    height_m: 0.270
+    console_side_m: 0.176       # extent towards the operator console
+    camera_side_m: 0.085        # extent towards the column, where the camera pod sits
+    camera_pod_m: [0.080, 0.100, 0.150]
+  console:                      # 12-inch touch screen
+    reach_m: 0.272              # focal spot -> screen
+    screen_m: [0.168, 0.258]    # [width, height] in portrait
+    handle_m: [0.300, 0.370]    # outer size of the grab handle
   fov_light:                    # collimator field light (Collimator/FOVLight, invisible until an exposure)
     enabled: true
     field_cm: [35, 43]          # lit field [width, height] at the SID (chest: 35 x 43 cm detector)
@@ -54,6 +85,23 @@ tube_stand:
     color: [1.0, 0.96, 0.82]    # warm halogen / LED look
     edge_deg: 0.4               # soft edge of the field
     offset_m: 0.03              # in front of the collimator face
+
+table:                          # elevating table on the beam line (variations.patient_support: table)
+  asset: null                   # origin: floor, table centre; +X along the table (foot end), +Y operator side
+  size_m: [2.350, 0.854]        # [PIM] table top
+  height_m: 0.70                # table top height
+  height_range_m: [0.585, 0.900]    # [PIM]
+  top_thickness_m: 0.045        # [est]
+  pedestal_size_m: [1.235, 0.664]   # [PIM]
+  pedestal_offset_m: 0.25       # [est] pedestal centre from the table centre, towards the wall stand
+  wall_stand_gap_m: [2.140, 2.285]  # [PIM] table end -> detector housing, for wall-stand tracking at SID 1.8 m
+  end_gap_m: 0.076              # [PIM] table end -> wall, minimum
+
+cabinet:                        # system cabinet (generator), in the corner beside the wall stand
+  enabled: true
+  asset: null
+  size_m: [0.970, 0.620, 0.932] # [PIM] [width, depth, height]
+  wall_gap_m: 0.204             # [PIM] to both walls, minimum
 
 beam_corridor_half_width_m: 0.40   # keep-out band between tube and detector (no props)
 

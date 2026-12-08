@@ -54,11 +54,15 @@ glare_levels:
   none: {roughness: [0.55, 0.7], clearcoat: [0.0, 0.0]}
   mild: {roughness: [0.22, 0.40], clearcoat: [0.3, 0.6]}
   strong: {roughness: [0.08, 0.18], clearcoat: [0.8, 1.0]}
-equipment:
-  body_colors: ["#c8cdd2", "#cfd1cd", "#bcc3ca"]     # painted housings: light greys, a shade darker than white walls
-  min_wall_delta_e: 10.0                            # body colour darkened until its Delta E to the walls is at
-                                                    # least this (visible under white / camera light)
-  accent_colors: ["#5b6670", "#2f3a45", "#6c7d8c"]   # column trims, collimator
-  metal_roughness: [0.15, 0.30]                     # chrome handles / rail
+equipment:                        # PACE ET finishes (one colour per list entry, sampled per room)
+  body_colors: ["#eceef0", "#e8eaec", "#f0f1f1"]     # white painted covers
+  min_wall_delta_e: 4.0                             # body colour darkened until its Delta E to the walls is at least
+                                                    # this (the machine stays visible in front of a white wall)
+  panel_colors: ["#c3c7cb", "#bcc1c6"]              # grey inset of the columns, tube end covers, collimator front
+  base_colors: ["#3a2b56"]                          # dark purple wall-stand base / table plinth
+  seam_color: "#2b2e33"                             # joints, slots, casters
+  grip_color: "#9aa0a6"                             # patient grips, accessory rails
+  hose_color: "#d4d5d3"                             # cable sleeves
+  metal_roughness: [0.15, 0.30]                     # machined parts / rail guides
   metal_color: "#c4c8cc"
-  detector_front_color: "#e4e6e7"
+  detector_front_color: "#e6e8e9"

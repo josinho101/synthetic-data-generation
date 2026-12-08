@@ -1,5 +1,6 @@
 # -----------------------------------------------------------------------------
-# Lighting: diffuse overhead ceiling panels (LED troffers) as UsdLux RectLights.
+# Lighting: overhead ceiling panels (LED troffers) and optional aimed ceiling lamps, all UsdLux RectLights.
+# docs/synthetic-room.md (A6) asks for 100-1000 lux, mean 500; the brighter default is a deliberate choice, see below.
 # Illuminance target (lux, on the exam-room floor) -> panel luminance (nits) via sdg_room/photometry.py.
 # -----------------------------------------------------------------------------
 # 2026-11-26: raised from mean 500 / sd 180 / 100..1000 (humans looked dark in the sdg captures: overhead panels only,
@@ -19,7 +20,8 @@ cct_k:                          # colour temperature per class (K drawn uniforml
 panels:
   sizes_m: {"2x4": [1.2192, 0.6096], "2x2": [0.6096, 0.6096]}   # [along x, along y]
   size_weights: {"2x4": 60, "2x2": 40}
-  count_exam: [2, 4]            # panels over the exam area (one row along the room)
+  count_exam: [3, 3]            # panels per row over the exam area (along the room)
+  rows_exam: 2                  # rows across the room
   count_changing: 1             # 2x2 panel in the changing room
   changing_lux: [600, 1200]     # 2026-11-26: was [200, 500]
   diffuser_emissive: 0.8        # emissive tint of the diffuser mesh (look only; the RectLight emits)
@@ -33,3 +35,19 @@ workplane_height_m: 0.0         # height of the illuminance grid (0 = floor)
 grid_m: 0.20
 
 ambient_dome: 0.0               # DomeLight intensity (0 = no dome; the room is closed)
+
+# Shadows (variations.lighting_type / contrast). The mean floor illuminance stays at the lux target in every case.
+contrast:
+  diffuse:                      # fraction of the ceiling panels switched on: fewer panels = less even, deeper shadows
+    low: 1.0
+    medium: 0.5
+    high: 0.17
+  directional:                  # share of the light that comes from the aimed lamps
+    low: 0.25
+    medium: 0.45
+    high: 0.65
+directional:
+  lamp_size_m: 0.16             # small source = sharp shadow edges
+  # lamp positions relative to the patient: [towards the door, towards the tube] in m, at the ceiling, aimed at target_height_m
+  offsets_m: [[1.9, 1.5], [1.2, 2.6]]
+  target_height_m: 1.2

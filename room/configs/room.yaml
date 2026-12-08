@@ -7,13 +7,15 @@
 # Patient route: corridor -> entrance (check-in room's outer door) -> check-in room -> connecting door
 # -> X-ray room -> entrance marker -> floor marker. The X-ray room has no other door.
 # -----------------------------------------------------------------------------
-footprint_ft: [20, 15]       # [length, width] in feet (default room 17.7 x 8.3 ft = 5.395 x 2.530 m)
+# 20 x 18 ft = 6.096 x 5.486 m. The beam runs across the width: the complete PACE ET (table + wall stand at SID 1.8 m)
+# needs at least 5.38 m there (GE manual, table 2-9 "full function"); narrower rooms drop the table.
+footprint_ft: [20, 18]          # [length, width] in feet
 footprint_m: null               # [length, width] in meters; when set it overrides footprint_ft
 
 # Room (ceiling) height: a single number = fixed height, [min, max] = sampled per room.
 # ceiling_height_ft wins when set (e.g. 9.0 -> 2.743 m). CLI: run_pipeline.py --height 2.9 (meters).
 ceiling_height_ft: null
-ceiling_height_m: [2.60, 3.00]  # 9 ft = 2.74 m is typical
+ceiling_height_m: 2.881         # GE recommends 2.8 m for the PACE ET (column 2.29 m)
 wall_thickness_m: 0.12          # outer walls (X-ray room and check-in room)
 
 entrance:                       # outer door of the check-in room (from the corridor)
@@ -29,6 +31,11 @@ changing_room:                  # check-in / changing room outside the X-ray roo
   door_width_m: [0.76, 0.86]    # connecting door to the X-ray room, 30-34 in
   door_height_m: 2.03
   door_open_angle_deg: [0, 100] # connecting door swings into the X-ray room
+  monitor:                      # exam check-in screen on the wall (docs/images/room-layout-1.png)
+    enabled: true
+    size_m: [0.62, 0.36]        # [width, height]
+    center_height_m: 1.45
+  furniture: false              # true: bench, coat hooks, gown shelf, mirror and chair (not in docs/synthetic-room.md)
   bench_depth_m: 0.40
   bench_height_m: 0.46
   p_mirror: 0.6
@@ -51,3 +58,9 @@ corridor:
     size_m: [1.2192, 0.6096]    # 2x4 ft panel
     height_m: 2.6
     relative_to_exam_panels: 1.0   # luminance relative to the X-ray room panels
+
+# "Autonomous monitor" of the room layout drawing: patient-facing screen on the detector wall, above the system cabinet.
+autonomous_monitor:
+  enabled: true
+  size_m: [0.97, 0.56]          # 43-inch screen [width, height]
+  center_height_m: 1.60

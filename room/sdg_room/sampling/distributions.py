@@ -49,6 +49,10 @@ def _from_linear(c):
     return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
 
 
+def hex_to_linear(value: str):
+    return tuple(_to_linear(c) for c in hex_to_rgb(value))
+
+
 def hex_to_lab(value: str):
     """sRGB hex -> CIELAB (D65)."""
     r, g, b = (_to_linear(c) for c in hex_to_rgb(value))

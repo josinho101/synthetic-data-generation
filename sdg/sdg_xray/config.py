@@ -111,6 +111,10 @@ def validate(cfg: dict) -> list:
     for key, value in (poses.get("timing") or {}).items():
         if not isinstance(value, (int, float)) or value < 0:
             errors.append(f"poses.timing.{key} must be a number >= 0")
+    det = cfg["sequence"].get("detector") or {}
+    for key, lo, hi in (("park_height_m", 0.2, 2.2), ("move_s", 0.1, 30.0)):
+        if key in det and not (isinstance(det[key], (int, float)) and lo <= det[key] <= hi):
+            errors.append(f"sequence.detector.{key} must be a number {lo} .. {hi}")
     if not isaac.get("root"):
         errors.append("isaac.root (Isaac Sim install folder) is required")
     if cfg["capture"].get("enabled"):

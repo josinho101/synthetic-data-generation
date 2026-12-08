@@ -32,7 +32,7 @@ def test_ranges_are_respected(cfg):
         lo, hi = light["cct_k"][s["cct_class"]]
         assert lo <= s["cct_k"] <= hi
         sid = s["layout"]["equipment"]["sid_m"]
-        assert cfg["equipment"]["tube_stand"]["sid_m"][0] <= sid <= cfg["equipment"]["tube_stand"]["sid_m"][1]
+        assert sid == cfg["equipment"]["sid_m"][cfg["equipment"]["exam"]]
         h = s["layout"]["equipment"]["detector"]["center"][2]
         assert cfg["equipment"]["wall_stand"]["carriage_travel_m"][0] <= h <= cfg["equipment"]["wall_stand"]["carriage_travel_m"][1]
 
@@ -50,12 +50,12 @@ def test_categorical_frequencies_follow_weights(cfg):
         assert abs(100.0 * counts[key] / n - 100.0 * w / total) < 4.0
 
 
-def test_lux_distribution_mean_near_500(cfg):
+def test_lux_distribution_follows_the_config(cfg):
     rng = room_rng(3, 0)
     lux = cfg["lighting"]["lux"]
     values = [truncated_normal(rng, lux["mean"], lux["sd"], lux["min"], lux["max"]) for _ in range(4000)]
-    assert abs(sum(values) / len(values) - 500) < 15
-    assert min(values) >= 100 and max(values) <= 1000
+    assert abs(sum(values) / len(values) - lux["mean"]) < 0.05 * lux["mean"]
+    assert min(values) >= lux["min"] and max(values) <= lux["max"]
 
 
 def test_floor_and_wall_colours_always_differ(cfg):

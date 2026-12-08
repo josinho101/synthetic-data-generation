@@ -19,7 +19,7 @@ Spec: JSON file in MH_BAKE_SPEC
 skeleton stage, pass A (ref_pass) -> <out>/skeleton_ref.json: world transforms of ref_joints in the rest pose and
   the idle's local rotations of local_tracks; <out>/ref_mesh/<comp>.f32 (rest pose surface, cm, Unreal world).
 skeleton stage, pass B -> <out>/skeleton.json: world transforms of ik_joints at idle t = 0 (posed in the editor), their
-  parents, the idle's local rotations of the arm joints for every anim frame and its frame rate.
+  parents, the idle's local rotations of the arm joints for every anim frame and its frame rate; <out>/stand_body.f32.
   walk_src (optional): {"anim", "joints"} -> <out>/walk_src.json, the clip's local transforms per key.
 bake stage -> <out>/meta.json (+ fatal), <out>/ref/<comp>_ref.f32 / <comp>_tris.json (rest pose, cm, Unreal world),
   <out>/<clip>/<comp>_frames.f32 (frames x vertices x 3), <out>/<clip>/joints.json (world [x y z qx qy qz qw] per
@@ -379,6 +379,9 @@ class Baker:
                 flat, _ = read_mesh(c)
                 flat.tofile(open(os.path.join(d, f"{c.get_name()}.f32"), "wb"))
                 out["meshes"][c.get_name()] = len(flat) // 3
+            face = next((c for c in self.comps if c.get_name() == "Face"), None)
+            if face is not None:                                  # head surface for hands on the head (head_contact.py)
+                read_mesh(face)[0].tofile(open(os.path.join(d, "Face.f32"), "wb"))
         json.dump(out, open(os.path.join(OUT, "skeleton_ref.json"), "w"))
         if SPEC.get("walk_src"):
             anim = safe_load(SPEC["walk_src"]["anim"])
@@ -426,6 +429,7 @@ class Baker:
         rate = float(SPEC.get("anim_fps", 30.0))
         n = int(idle.get_editor_property("number_of_sampled_keys"))
         world = read_joints(self.body, names)
+        read_mesh(self.body)[0].tofile(open(os.path.join(OUT, "stand_body.f32"), "wb"))      # the hands' vertices
         parents = {j: str(self.body.get_parent_bone(j)) for j in names}
         idle_local = {}
         for j in SPEC.get("local_tracks", []):

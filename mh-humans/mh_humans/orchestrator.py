@@ -359,3 +359,38 @@ def build_one(spec: dict, cfg: dict, run_dir: Path, raw_dir: Path = None, reuse_
         # Unreal exports + bake recording are only needed to recompose / re-convert without Unreal (~0.7 GB / human)
         shutil.rmtree(raw_dir, ignore_errors=True)
     return result
+
+
+def rebake_poses(cfg: dict, run_dir: Path, names: list, only=None) -> int:
+    """Solve, record and convert only some arm poses of finished humans (their raw/<id>/bake recording must have been kept);
+    body, clothes and the other clips stay. Updates <id>_motion.npz, <id>.json and results.json. -> exit code."""
+    from .bake import rerecord_poses, run_bake
+    if editor_running():
+        raise RuntimeError("an Unreal editor is running: close it (the pipeline opens the same project)")
+    failed = 0
+    for human_dir in sorted((run_dir / "humans").iterdir()):
+        hid = human_dir.name
+        if not (human_dir / f"{hid}.json").exists() or (only and hid not in set(only)):
+            continue
+        raw_dir = raw_dir_for(cfg, run_dir, hid)
+        try:
+            rec = rerecord_poses(hid, raw_dir, cfg["bake"], cfg["unreal"], names)
+            meta = json.loads((human_dir / f"{hid}.json").read_text())
+            old = [f"bake: {w}" for w in (meta.get("bake") or {}).get("warnings") or []]
+            meta["bake"] = run_bake(hid, raw_dir, human_dir, meta, cfg["bake"], cfg["unreal"], reuse=True)
+            meta["bake"]["rerecorded"] = {"poses": names, "at": datetime.now().isoformat(), "solve": rec["solve"]}
+            meta["run_id"] = run_dir.name
+            new = [f"bake: {w}" for w in meta["bake"].get("warnings") or []]
+            meta["warnings"] = [w for w in meta.get("warnings") or [] if w not in old] + new
+            (human_dir / f"{hid}.json").write_text(json.dumps(meta, indent=2))
+            res = _results(run_dir).get(hid, {"id": hid})
+            res["warnings"] = [w for w in res.get("warnings") or [] if w not in old] + new
+            res.update(status="warn" if res["warnings"] else "ok", usd=str(human_dir / f"{hid}.usd"),
+                       json=str(human_dir / f"{hid}.json"))
+            _set_result(run_dir, hid, res)
+            _LOG.info("%s: %s recorded again (%.0f s) and converted (%.0f s)", hid, ", ".join(names), rec["seconds"],
+                      meta["bake"]["seconds"])
+        except Exception as exc:  # noqa: BLE001  (one failed human must not stop the others)
+            failed += 1
+            _LOG.exception("%s: poses not recorded: %s", hid, exc)
+    return 1 if failed else 0

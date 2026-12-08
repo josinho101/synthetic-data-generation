@@ -24,7 +24,7 @@ Open the `.usda` in Isaac Sim (*File → Open*) and press **Play**.
 | `/World/Patient` | the human at `Room/Markers/PatientStand`, rotated to face the detector |
 | `/World/Room/Equipment/WallStand/Carriage` | translate z set to the patient's T7 height (clamped to `sdg:travel_*`) |
 | `/World/Room/Equipment/TubeStand/Carriage/Arm` | tube at the same height (horizontal beam) |
-| `/World/Room/Cameras/RealSense_D455_Top`, `RealSense_D455_Front` (+ `_Mount`) | shifted by the same height change as the detector / tube they are mounted on |
+| `/World/Room/Cameras/RealSense_D455_Front` (+ `_Mount`) | shifted by the same height change as the tube (`RealSense_D455_Top` is on the column and keeps its height) |
 
 ## Capturing images from the room cameras
 

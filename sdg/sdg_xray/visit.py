@@ -6,6 +6,7 @@ Step ops (executed by isaac/run_exam.py with the behavior agent API):
   walk  {waypoints, target}           walk along the waypoints (NavMesh path finding between them)
   turn  {facing}                      turn in place
   arms  {pose}                        hands to a pose of poses.arm_poses (or "down")
+  detector {duration}                 detector and tube move to the patient's chest height
   fov   {on}                          collimator FOV light on / off
 Each step has `say` (timeline text when it starts) and optionally `done` (timeline text when it ends).
 """
@@ -97,12 +98,17 @@ def plan_visit(room_meta: dict, projections: list, cfg: dict) -> list:
                   "say": "Model started walking into the check-in room", "done": "Model entered the check-in room"})
     add_idle("check_in", None, "Model standing in the check-in room")
     steps.append({"op": "walk", "waypoints": [r["connecting_door"], r["entrance_stand"]], "target": "entrance_stand",
-                  "say": "Model started walking into the X-ray room", "done": "Model standing on the entrance marker"})
+                  "say": "Model started walking into the X-ray room", "done": "Model standing on the entrance marker" if idle.get("entrance_marker", 0) > 0 else
+                  "Model passed the entrance marker"})
     add_idle("entrance_marker", a["entrance_facing"], "Model idle on the entrance marker")
     steps.append({"op": "walk", "waypoints": [r["patient_stand"]], "target": "patient_stand",
                   "say": "Model started walking to the detector marker", "done": "Model reached the detector marker"})
     steps.append({"op": "turn", "facing": a["face_detector"], "duration": float(timing.get("turn_s", 1.6)),
                   "say": "Model turning to face the detector", "done": "Model standing on the detector marker, facing the detector"})
+    det = seq.get("detector") or {}
+    if det.get("move", False):
+        steps.append({"op": "detector", "duration": float(det.get("move_s", 3.0)),
+                      "say": "Detector and tube moving to the patient's chest height", "done": "Detector and tube in position"})
     add_idle("detector_marker", a["face_detector"], "Model idle on the detector marker")
 
     for k, name in enumerate(projections):
@@ -134,7 +140,8 @@ def plan_visit(room_meta: dict, projections: list, cfg: dict) -> list:
             steps.append({"op": "idle", "duration": float(timing["between_s"]), "facing": facing, "say": None})
 
     steps.append({"op": "walk", "waypoints": [r["entrance_stand"]], "target": "entrance_stand",
-                  "say": "Model walking back to the door marker", "done": "Model standing on the door marker"})
+                  "say": "Model walking back to the door marker", "done": "Model standing on the door marker" if idle.get("exit_marker", 0) > 0 else
+                  "Model passed the door marker"})
     add_idle("exit_marker", None, "Model idle on the door marker")
     steps.append({"op": "walk", "waypoints": [r["connecting_door"], r["check_in"], r["entrance"], start], "target": "outside",
                   "say": "Model started leaving the room", "done": "Model left the room"})
@@ -151,7 +158,7 @@ def describe(steps: list) -> list:
         extra = ""
         if s["op"] == "walk":
             extra = f" -> {s['target']} via {len(s['waypoints'])} point(s)"
-        elif s["op"] in ("idle", "turn", "arms") and s.get("duration"):
+        elif s["op"] in ("idle", "turn", "arms", "detector") and s.get("duration"):
             extra = f" {s['duration']:.1f}s"
         lines.append(f"  {s['index']:02d} {s['op']:<5}{extra:<34} {s.get('say') or ''}")
     return lines

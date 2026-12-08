@@ -6,13 +6,15 @@ Third pipeline of the X-ray room digital twin. It takes the synthetic patients f
 
 1. The patient is loaded **outside the room**, in front of the entrance.
 2. They walk through the entrance into the **check-in room**.
-3. They walk through the connecting door into the **X-ray room** and stand idle on the **entrance marker**.
-4. They walk to the **detector marker** and stand idle on it, facing the detector.
+3. Without stopping, they walk on through the connecting door into the **X-ray room**, over the **entrance marker** and to
+   the **detector marker**, and turn to face the detector.
+4. **Detector and tube move to the patient's chest height** (vertebra T7) from their parking height.
 5. Then, for each projection (default **chest PA, LLAT, RLAT**, configurable):
-   * **PA**: faces the detector, **hands on hips**, the FOV (collimator) light goes on for 1 s and then off;
+   * **PA**: faces the detector, **hands on hips**, the FOV (collimator) light goes on for 1 s and then off. The lit field
+     shows a target on the patient: crosshair, centre ring and red laser line;
    * **LLAT**: turns **right**, **hands on head**, FOV light on for 1 s, then off;
    * **RLAT**: turns **left**, **hands on head**, FOV light on for 1 s, then off.
-6. The patient walks back to the door marker and **leaves the room**, ending back outside the entrance.
+6. The patient walks back over the door marker and **leaves the room** without stopping, ending back outside the entrance.
 
 Isaac Sim's own **behavior system** (`omni.anim.behavior`, Isaac Sim 6.x) produces the motion, so walking, turning and
 reaching look natural:
@@ -175,7 +177,7 @@ to `run.yaml → exams`. Each human's SD then gets a `SPINE/timeline.txt` next t
 
 | Stage prim | What |
 |---|---|
-| `/World/Room` | room reference. Detector and tube are set to the patient's T7 height (`room/isaac/compose_scene.py: compose_into`) |
+| `/World/Room` | room reference. Detector and tube start parked and move to the patient's T7 height (`sequence.yaml → detector`, `room/isaac/compose_scene.py: set_detector_height`) |
 | `/World/HumanMotionLibrary` | NVIDIA motion library (payload) |
 | `/World/Patients/<id>` | the human (payload), placed at the start point outside. Current humans have `SkelOrigin` at the top of their skeleton; for older MPFB humans an identity joint `SkelOrigin` is inserted above MPFB's `root` (pelvis): the retargeter needs `Hips` below a root joint, and the behavior system needs the root at the origin. The name must not be `Root`, because the retargeter compares names case-insensitively and then rejects the skeleton. `BehaviorAgentAPI` is applied, and the rig is retargeted to "Human" with the tag map of its rig and explicit axes (Z up, facing −Y; auto-detection gets them wrong) |
 | `/World/NavMeshVolume`, `/World/OutsideFloor` | NavMesh over the suite plus a margin, so the patient can stand and walk outside the entrance. It uses a patient-sized agent (radius 0.12–0.30 m, height 1.8 m, 5 cm sampling). Isaac's defaults (0.5 m radius, 20 cm voxels) close the 0.86 m doors and the narrow check-in room. These are this stage's `navmeshSettings`: your Isaac preferences are not changed |

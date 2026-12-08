@@ -81,6 +81,16 @@ pose_solve:
   ref_head_cm: 162             # head-joint height of that rig
   surface:                     # wrist sideways offset from this body's rest surface (skin / garment) + clearance
     hands_on_hip: {clearance_cm: 2.5, band_cm: 2.0, depth_band_cm: 4.0, gap_cm: 2.0}
+  head_contact:                # palms and fingers rest on this person's own head + hair (mh_humans/head_contact.py);
+    hands_on_head:             # poses.yaml wrist_cm, fingers and palm are then not used (elbow, via and clavicle are)
+      palm: [0.72, -0.48, 0.60]   # where the left palm lies: direction from the head's centre (left, front, up)
+      tips: [0.0, -0.50, 0.87]    # direction the fingers point over; the fingertips of both hands meet there
+      clearance_cm: 0.30       # between skin and skin (or hair)
+      hair_share: 0.3          # hair lifts the hands by this share of its height (they press the rest down) ...
+      hair_max_cm: 2.5         # ... counting at most this height
+      approach_cm: 6.0         # the hands come down on the head from this far
+      finger_range_deg: [-35, 60]
+      thumb_range_deg: [-40, 20]
 
 # Stand (pose_solve.stand_tracks): the idle clip and the pose clips' base. The MetaHuman idle stands turned (pelvis
 # -15 deg, chest -24 deg) on staggered, turned-out feet; the stand holds ref_joints in the rest pose (square, feet side

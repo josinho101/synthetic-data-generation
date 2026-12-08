@@ -2,6 +2,9 @@
 
 import re
 
+from ..layout.solver import detector_face_offset, focal_distance, rail_span
+from ..paths import resolve_path
+
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 FT = 0.3048
 
@@ -13,7 +16,8 @@ WEIGHT_BLOCKS = {
     "floor_material": None,          # keys must exist in materials.floors
     "cct_class": None,               # keys must exist in lighting.cct_k
     "patient_support": {"none", "table", "stretcher"},
-    "tube_column_type": {"floor", "floor_ceiling"},
+    "lighting_type": {"diffuse", "directional"},
+    "contrast": {"low", "medium", "high"},
 }
 
 
@@ -73,6 +77,12 @@ def _validate_variations(errors, cfg):
         errors.append("variations.randomize_layout: true | false")
     if var.get("layout_seed") is not None and not isinstance(var["layout_seed"], int):
         errors.append("variations.layout_seed: integer or null")
+    fixed = var.get("fixed_layout")
+    if fixed is not None:
+        known = {"entrance_wall", "detector_side", "changing_room_corner", "panel_size", "panel_count", "entrance",
+                 "changing_room", "equipment"}
+        if not isinstance(fixed, dict) or not set(fixed) <= known:
+            errors.append(f"variations.fixed_layout: null or a mapping with keys from {sorted(known)}")
     allowed_from = {"wall_finish": set(cfg["materials"].get("walls") or {}),
                     "floor_material": set(cfg["materials"].get("floors") or {}),
                     "cct_class": set(cfg["lighting"].get("cct_k") or {})}
@@ -108,6 +118,12 @@ def _validate_room(errors, cfg):
 def _validate_equipment(errors, cfg):
     eq = cfg["equipment"]
     ws, tube = eq.get("wall_stand") or {}, eq.get("tube_stand") or {}
+    brand = eq.get("branding") or {}
+    if brand.get("enabled", True):
+        if not brand.get("logo") or not resolve_path(brand["logo"]).is_file():
+            errors.append(f"equipment.branding.logo: file not found ({brand.get('logo')!r})")
+        if brand.get("plate_color") is not None:
+            _colors(errors, "equipment.branding.plate_color", brand["plate_color"])
     if ws.get("placement", "far_end") not in ("far_end", "random"):
         errors.append("equipment.wall_stand.placement: far_end | random")
     if ws.get("wall", "opposite_checkin") not in ("opposite_checkin", "sampled"):
@@ -117,36 +133,36 @@ def _validate_equipment(errors, cfg):
     travel, height = ws.get("carriage_travel_m") or [0, 0], ws.get("detector_center_height_m") or [0, 0]
     if not (travel[0] <= height[0] and height[1] <= travel[1]):
         errors.append("equipment.wall_stand.detector_center_height_m: must lie inside carriage_travel_m")
-    _range(errors, "equipment.tube_stand.sid_m", tube.get("sid_m"), 0.5, 3.0)
-    _range(errors, "equipment.tube_stand.rail_length_m", tube.get("rail_length_m"), 0.5, 10.0)
+    sids = eq.get("sid_m")
+    if not isinstance(sids, dict) or not sids or not all(isinstance(v, (int, float)) and 0.5 <= v <= 3.0 for v in sids.values()):
+        errors.append("equipment.sid_m: mapping exam -> source-to-image distance in m (0.5 .. 3.0)")
+        return
+    if eq.get("exam") not in sids:
+        errors.append(f"equipment.exam: one of {sorted(sids)} (got {eq.get('exam')!r})")
+        return
+    if max(sids.values()) - min(sids.values()) > tube["rail_travel_m"]:
+        errors.append("equipment.sid_m: the SIDs are further apart than tube_stand.rail_travel_m")
+    table = eq.get("table") or {}
+    if not table["height_range_m"][0] <= table["height_m"] <= table["height_range_m"][1]:
+        errors.append("equipment.table.height_m: must lie inside height_range_m")
     _range(errors, "equipment.floor_marker.stand_gap_m", (eq.get("floor_marker") or {}).get("stand_gap_m"), 0.0, 1.0)
     _colors(errors, "equipment.floor_marker.tape_colors", (eq.get("floor_marker") or {}).get("tape_colors"))
     em = eq.get("entrance_marker") or {}
     if em.get("enabled", True) and em and not 0.3 <= em.get("distance_from_door_m", -1) <= 1.0:
         errors.append("equipment.entrance_marker.distance_from_door_m: must be in [0.3, 1.0] (stay inside the door "
                       "clearance zone)")
-    # SID must fit across the room width (detector on one long wall, tube rail on the other)
     width = footprint_m(cfg["room"])[1]
-    sid_max = max_sid(eq, width)
-    if tube.get("sid_m") and sid_max < tube["sid_m"][0]:
-        errors.append(f"equipment.tube_stand.sid_m: minimum SID {tube['sid_m'][0]} m does not fit in a "
-                      f"{width:.2f} m wide room (max {sid_max:.2f} m)")
-
-
-def detector_face_offset(eq: dict) -> float:
-    """Distance of the detector front face from its wall."""
-    ws, det = eq["wall_stand"], eq["detector"]
-    return ws["wall_gap_m"] + ws["column_size_m"][1] + det["housing_size_m"][2]
-
-
-def min_focal_offset(eq: dict) -> float:
-    """Smallest distance of the focal spot from the tube wall (shortest arm)."""
-    t = eq["tube_stand"]
-    return t["rail_offset_m"] + t["column_size_m"][1] / 2 + t["arm_min_length_m"] + t["housing_radius_m"]
+    sid, sid_max = sids[eq["exam"]], max_sid(eq, width)
+    if sid > sid_max + 1e-9:
+        errors.append(f"equipment.sid_m.{eq['exam']}: SID {sid} m does not fit in a {width:.2f} m wide room (max {sid_max:.2f} m)")
 
 
 def max_sid(eq: dict, width: float) -> float:
-    return width - detector_face_offset(eq) - min_focal_offset(eq)
+    """Largest SID the rail allows in a room of this width (the beam runs across the room)."""
+    _, far_end, _, v_max = rail_span(eq, width)
+    if far_end > width - 0.02:
+        return 0.0
+    return v_max - detector_face_offset(eq) - focal_distance(eq, 0.0)
 
 
 def _validate_materials(errors, cfg):
@@ -162,7 +178,8 @@ def _validate_materials(errors, cfg):
         errors.append("materials.min_floor_wall_delta_e: number 0..60")
     if mat.get("glare") not in (mat.get("glare_levels") or {}):
         errors.append(f"materials.glare: '{mat.get('glare')}' is not defined in materials.glare_levels")
-    _colors(errors, "materials.equipment.body_colors", (mat.get("equipment") or {}).get("body_colors"))
+    for key in ("body_colors", "panel_colors", "base_colors", "seam_color", "grip_color", "hose_color", "detector_front_color"):
+        _colors(errors, f"materials.equipment.{key}", (mat.get("equipment") or {}).get(key))
 
 
 def _validate_lighting(errors, cfg):
@@ -177,6 +194,13 @@ def _validate_lighting(errors, cfg):
     panels = light.get("panels") or {}
     _weights(errors, "lighting.panels.size_weights", panels.get("size_weights"), set(panels.get("sizes_m") or {}))
     _range(errors, "lighting.panels.count_exam", panels.get("count_exam"), 1, 20)
+    for kind, lo in (("diffuse", 0.01), ("directional", 0.0)):
+        for level in ("low", "medium", "high"):
+            value = ((light.get("contrast") or {}).get(kind) or {}).get(level)
+            if not isinstance(value, (int, float)) or not lo <= value <= 1:
+                errors.append(f"lighting.contrast.{kind}.{level}: fraction {lo} .. 1")
+    if not (light.get("directional") or {}).get("offsets_m"):
+        errors.append("lighting.directional.offsets_m: at least one lamp [towards the door, towards the tube]")
     for key in ("indirect_gain", "lux_calibration"):
         if not isinstance(light.get(key), (int, float)) or light[key] <= 0:
             errors.append(f"lighting.{key}: must be a number > 0")
@@ -188,6 +212,11 @@ def _validate_props(errors, cfg):
             errors.append(f"props.items.{name}.p: must be a probability 0..1")
         if "count" in item:
             _range(errors, f"props.items.{name}.count", item["count"], 0, 50)
+        for k, spot in enumerate(item.get("place") or []):
+            ok = isinstance(spot, dict) and ((spot.get("wall") in ("north", "south", "east", "west") and
+                                              isinstance(spot.get("along"), (int, float))) or len(spot.get("at") or []) == 2)
+            if not ok or round(float(spot.get("yaw_deg", 0)) / 90.0, 6) % 1:
+                errors.append(f"props.items.{name}.place[{k}]: {{wall, along}} or {{at: [x, y], yaw_deg: multiple of 90}}")
         if "colors" in item:
             _colors(errors, f"props.items.{name}.colors", item["colors"])
 
@@ -237,11 +266,11 @@ def _validate_exam_cameras(errors, cams):
     targets = set(EXAM_TARGETS) | {"room_center", "floor_marker", "detector", "checkin_center", "checkin_door",
                                    "entrance_door"}
     search = ex.get("lateral_search") or {}
-    for key in ("angle_step_deg", "footprint_m"):
+    for key in ("step_m", "footprint_m"):
         if key in search:
             _number_or_range(errors, f"cameras.exam_cameras.lateral_search.{key}", search[key], 0.0, strict=True)
-    if "max_swing_deg" in search:
-        _number_or_range(errors, "cameras.exam_cameras.lateral_search.max_swing_deg", search["max_swing_deg"], 0.0, 90.0)
+    if "max_extra_m" in search:
+        _number_or_range(errors, "cameras.exam_cameras.lateral_search.max_extra_m", search["max_extra_m"], 0.0, 5.0)
     defaults = ex.get("defaults") or {}
     for name, own in (ex.get("cameras") or {}).items():
         c = {**defaults, **(own or {})}
@@ -265,21 +294,26 @@ def _validate_exam_cameras(errors, cams):
         if c.get("stand_type", "none") not in STAND_TYPES:
             errors.append(f"{where}.stand_type: one of {list(STAND_TYPES)}")
         if mount in ("detector_lateral_left", "detector_lateral_right"):
-            _number_or_range(errors, f"{where}.radius_m", c.get("radius_m"), 0.0, 20.0, strict=True)
+            _number_or_range(errors, f"{where}.lateral_m", c.get("lateral_m"), 0.0, 20.0, strict=True)
+            _number_or_range(errors, f"{where}.forward_m", c.get("forward_m"), 0.0, 5.0)
             _number_or_range(errors, f"{where}.height_m", c.get("height_m"), 0.0, 10.0, strict=True)
-        if mount == "detector_top":
-            _number_or_range(errors, f"{where}.extension_m", c.get("extension_m", 0.2), 0.0, 5.0)
-            _number_or_range(errors, f"{where}.rise_m", c.get("rise_m", 0.1), 0.0, 5.0)
+        if mount in ("detector_top", "wall_stand_column"):
+            _number_or_range(errors, f"{where}.extension_m", c.get("extension_m"), 0.0, 5.0)
+            _number_or_range(errors, f"{where}.rise_m", c.get("rise_m"), 0.0, 5.0)
         if mount == "tube_head":
-            off = c.get("offset_m", [0.0, 0.20, 0.16])
+            off = c.get("offset_m")
             if not (isinstance(off, list) and len(off) == 3):
-                errors.append(f"{where}.offset_m: [along rail, along beam, up] (numbers or [min, max])")
+                errors.append(f"{where}.offset_m: [right of the source, along the beam, up] (numbers or [min, max])")
             else:
                 for k, v in enumerate(off):
                     _number_or_range(errors, f"{where}.offset_m[{k}]", v, -5.0, 5.0)
         for key in ("position_jitter_m", "target_jitter_m", "movement_margin_m"):
             if key in c:
                 _number_or_range(errors, f"{where}.{key}", c[key], 0.0, 5.0)
+        if c.get("yaw_deg") is not None:
+            _number_or_range(errors, f"{where}.yaw_deg", c["yaw_deg"], -180.0, 180.0)
+            if mount not in ("detector_lateral_left", "detector_lateral_right", "tube_head"):
+                errors.append(f"{where}.yaw_deg: only for the side cameras and tube_head")
         if c.get("tilt_deg") is not None:
             _number_or_range(errors, f"{where}.tilt_deg", c["tilt_deg"], -89.0, 89.0)
         if "body_height_m" in c:
