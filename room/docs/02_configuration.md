@@ -64,7 +64,7 @@ Weights are relative (they do not need to sum to 100). Set a weight to 0 to swit
 | `beam_corridor_half_width_m` | half width of the keep-out band between tube and detector |
 | `floor_marker.*` | stand gap, outline size, tape width / colours, footprint spacing, centre line |
 | `floor_marker.min_floor_delta_e` | the sampled tape colour is darkened until its CIELAB ΔE to the floor colour reaches this (default 30), so the markers are always easy to see |
-| `entrance_marker.enabled`, `distance_from_door_m` | marker where the patient first stands still just inside the entrance door (same tape and footprints, no centre line) |
+| `entrance_marker.enabled`, `distance_from_door_m` | marker just inside the connecting door, on the patient's way to the detector (same tape and footprints, no centre line) |
 
 ## materials.yaml
 

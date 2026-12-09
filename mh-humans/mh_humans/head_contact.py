@@ -20,7 +20,7 @@ import math
 
 import numpy as np
 
-from .pose_solve import P, q_to_m, qinv, m_to_q, qmul
+from .pose_solve import ANCHORS, P, q_to_m, qinv, m_to_q, qmul
 
 DIGITS = ("index", "middle", "ring", "pinky")
 
@@ -120,6 +120,7 @@ class Hand:
         body = np.asarray(body, float)
         sel = ((body - wrist) @ ax > 0.5) & (np.linalg.norm(body - wrist, axis=1) < 24.0)
         x = body[sel][::step]
+        self.index = np.flatnonzero(sel)[::step]                  # these vertices in `body`
         kids = {j: [k for k in self.joints if self.parent[k] == j] for j in self.joints}
         dist = []
         for j in self.joints:
@@ -264,9 +265,10 @@ def at_key(skel: dict, k: int) -> dict:
 
 
 def follow(skel: dict, pose: dict, ends: dict, k: int, solve_pose_on) -> dict:
-    """Arm rotations at key k that keep the hands of `ends` (solved at key 0) on the head."""
+    """Arm rotations at key k that keep the hands of `ends` (solved at key 0) on the pose's anchor (head, pelvis)."""
     now = at_key(skel, k)
-    (R0, p0), (R1, p1) = (_place(s["world_t0"]["head"]) for s in (skel, now))
+    joint = ANCHORS[pose.get("anchor", "Head")]
+    (R0, p0), (R1, p1) = (_place(s["world_t0"][joint]) for s in (skel, now))
     M = R1 @ R0.T
     spec = {}
     for side, e in ends.items():

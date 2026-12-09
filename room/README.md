@@ -26,8 +26,8 @@ Every room has:
 - a **floor marker** where the patient stands: tape outline, footprints and a centre line, plus a
   `PatientStand` anchor that a synthetic human can be referenced onto. Tape colours are dark
   (amber, charcoal, blue) and always darkened to contrast with the floor;
-- an **entrance marker** just inside the connecting door, where the patient first stands still in the
-  X-ray room (tape outline + footprints facing into the room, `EntranceStand` anchor);
+- an **entrance marker** just inside the connecting door, the first point on the patient's way
+  through the X-ray room (they walk over it; tape outline + footprints facing into the room, `EntranceStand` anchor);
 - **bright ceiling panel lights** (two rows of 2×4 ft panels). Illuminance is drawn from 1000–2200 lux (mean 1500; the
   doc asks for 100–1000). The default light is cool white (4500–6500 K), even and nearly shadow-free. Warm and neutral
   light, directional lamps and medium / high contrast are switches in `variations.yaml`;

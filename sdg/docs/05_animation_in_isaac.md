@@ -1,6 +1,7 @@
 # 5. Animation in Isaac Sim
 
-Everything in this chapter runs in `isaac/run_exam.py` inside Isaac Sim 6.2.
+Everything in this chapter runs in `isaac/run_exam.py` inside Isaac Sim 6.2. It describes **skinned** humans. Humans with an Unreal bake
+use the same stage and visit plan, but play recorded clips: [11](11_baked_humans.md).
 
 ## 5.1 Start-up (once per run)
 
@@ -171,7 +172,7 @@ Measured in the headless test with screenshots (H0001 162.7 cm, H0002 154.7 cm):
 | Pose | Result |
 |---|---|
 | idle / walking | arms hang naturally, head level |
-| hands on hip (PA) | hands on the hips, elbows out and back. The wrists are 3–9 cm from the clip offset |
+| hands on hip (PA) | hands on the hips, elbows out to the sides. The wrists are 3–9 cm from the clip offset |
 | hands on head (LLAT, RLAT) | hands on the crown, elbows out to the sides, torso upright. The wrists are 3–8 cm from the clip offset; no warnings |
 
 **Debug captures.** `--set isaac.debug_capture_dir=<folder>` writes PNGs at every pose from `CeilingCam_FarLeft`, the

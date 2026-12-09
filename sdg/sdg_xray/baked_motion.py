@@ -1,6 +1,6 @@
 """Playback of Unreal-baked humans (mh-humans' clip library) in the exam (isaac/run_exam.py BakedPatient).
 
-A baked human (mh-humans docs/05_unreal_bake.md) has, next to its skinned <id>.usd, <id>_motion.npz:
+A baked human (mh-humans mh_humans/bake.py) has, next to its skinned <id>.usd, <id>_motion.npz:
   clip_json        JSON {fps, frames, clips: {name: {start, frames, loop, phases_s}}}: clips end to end on one timeline
   mean, basis, coef   visible-vertex positions per timeline frame f = mean + coef[f] @ basis (mesh-local, metres;
                    principal components, basis float16)

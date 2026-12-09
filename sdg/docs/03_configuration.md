@@ -91,6 +91,9 @@ arm_poses:
     left: {wrist_cm: [21, 10, -3], elbow: [1, 0, 0.4], fingers: [0.15, -1, -0.25], palm: [1, 0, -0.3]}
   hands_on_head:                      # laterals: hands on the crown, fingers interlaced, elbows out to the sides
     anchor: Head
+    clavicle_share: 0.15              # the shoulder girdle takes this share of the arm's raise ...
+    clavicle_from_deg: 30             # ... above this elevation ...
+    clavicle_max_deg: 18              # ... up to this angle
     left: {wrist_cm: [10, 12, -4], elbow: [1, 0.2, -0.2], fingers: [-1, 0.2, 0], palm: [0, -1, 0]}
     via: {wrist_cm: [42, -8, 4], elbow: [0.6, -1, 0], fingers: [0, 1, 0], palm: [0, 0, 1]}
 ```

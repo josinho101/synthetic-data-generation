@@ -114,7 +114,7 @@ floor_marker:
   footprint_spacing_m: 0.24     # distance between foot centres
   center_line_length_m: 0.60
 
-# Entrance marker: where the patient first stands still just inside the entrance door, facing into the room.
+# Entrance marker: just inside the connecting door, on the patient's way to the detector, facing into the room.
 # Same tape colour, outline and footprints as the floor marker; it lies inside the door clearance zone (no props).
 entrance_marker:
   enabled: true

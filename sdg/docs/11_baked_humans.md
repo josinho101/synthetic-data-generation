@@ -64,7 +64,7 @@ The cost is a few ms.
 | idle | the body stands (idle clip), with a gesture when one fits (11.3b). With a facing, it first turns to it (as `turn`). With `keep_arms`, the pose stays in its hold phase. |
 | walk | planned in whole steps along the NavMesh path (11.3a); walk steps that follow each other without a stop are one walk, and their timeline messages are written when the patient passes each target |
 | turn | **stepping turn**: the baked `turn_*` clip nearest to the turn, same direction, by its measured `turn_deg`, plays at its own speed: the feet step and the body turns inside the clip. The rest of the turn (Δ − `turn_deg`, at most 15° with clips every 30°) goes onto the holder yaw with a smoothstep during the steps. At the clip's end, its turn moves onto the holder and the idle continues at the same stand time. The clip ends on exactly that pose, so there is no crossfade. Then the body stands for the rest of `turn_s` and `settle`; before a projection it may nod. Turns below `isaac.baked_turn_min_deg`, or humans without turn clips, rotate the body on the idle (smoothstep). |
-| arms (pose) | the pose clip's `up` phase stretched over the step's duration (`arms_up_s`); the following `keep_arms` idles run through its `hold` phase (4 s baked, clamped at its end) |
+| arms (pose) | the pose clip's `up` phase stretched over the step's duration (`arms_up_s`); the following `keep_arms` idles run through its `hold` phase (2.5 s baked, clamped at its end) |
 | arms (down) | the `down` phase over `arms_down_s`, then idle |
 | detector | stands while detector and tube move to the chest height; arms are kept clear of the parked, moving and final positions |
 | fov | as usual, plus the target in the field (`fov_target.py`): rays from the focal spot stop at the first surface, the lines are redrawn on the body every frame |
@@ -142,7 +142,7 @@ The annotation and COCO definitions do not change. The host still builds them fr
 (Z-Anatomy skeleton): `sdg_xray/annotations.py` `build_points`, `coco.py`.
 
 In Isaac, `BakedPoseReader` replaces `PoseReader`. Each joint's world matrix is:
-- the Z-Anatomy (`za_world`) or MetaHuman (`mh_world`) joint frame from `<id>_tracks.npz` at the current time code;
+- the Z-Anatomy (`za_world`) or MetaHuman (`mh_world`) joint frame from `<id>_motion.npz` at the current time code;
 - interpolated between samples and crossfaded like the meshes;
 - times the holder transform.
 
@@ -155,6 +155,10 @@ run unchanged.
 - **Clips:** fixed per human. All humans share one walking style (one source animation); stride and pace follow the body
   and the route.
 - **Very short walks** (under about three short steps) use smaller steps than the baked short clip.
-- **Not included:** cloth simulation, hair motion, facial expressions, separate finger movement.
+- **Arm poses:** fitted to each body when baking (mh-humans `hip_contact.py`, `head_contact.py`), fingers included. A changed pose has
+  to be baked again (mh-humans `--rebake-poses`).
+- **Clothes:** as recorded, or simulated when the human was baked with mh-humans `bake.yaml → cloth` (a trial, off by default).
+  Playback is the same.
+- **Not included:** hair motion, facial expressions.
 - **Walk speed:** `sequence.walk_speed_mps` sets the step length; the rhythm is fixed (0.6 s per step). Speeds outside the
   baked step lengths are clamped.

@@ -405,6 +405,33 @@ class Composer:
         Image.fromarray(arr, mode).save(dst, compress_level=3)
         return f"textures/{dst.name}"
 
+    def fabric(self, part: str, mesh: dict, cfg: dict, normal: str, base: str = None, orm: Path = None) -> str:
+        """Weave, creases and uneven dye written into the garment's normal and colour textures (mh_humans/fabric.py).
+        orm: the outfit's occlusion / roughness / metallic map. -> its roughness texture."""
+        import zlib
+
+        from . import fabric as fb
+        path = self.tex_dir / Path(normal).name
+        nrm = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
+        n = nrm.shape[0]
+        if nrm.shape[1] != n:
+            return None
+        bp = self.tex_dir / Path(base).name if base else None
+        im = Image.open(bp) if bp else None
+        rgba = np.asarray(im.convert("RGBA").resize((n, n), Image.LANCZOS), dtype=np.float32) / 255.0 if im else None
+        rough = None
+        if orm:
+            rough = np.asarray(Image.open(orm).convert("RGB").resize((n, n), Image.LANCZOS), dtype=np.float32)[..., 1] / 255.0
+            rough = np.maximum(rough, float(cfg.get("min_roughness", 0.7)))
+        mm = fb.mm_per_uv(mesh["points"], mesh["counts"], mesh["indices"], mesh["st"]) / n
+        nrm, col, r = fb.apply(nrm, None if rgba is None else rgba[..., :3], rough, mm, cfg, zlib.crc32(part.encode()))
+        Image.fromarray((np.clip(nrm, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB").save(path, compress_level=3)
+        if col is not None:
+            out = np.dstack([col, rgba[..., 3]])
+            Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").save(bp, compress_level=3)
+        v = (np.clip(r, 0, 1) * 255 + 0.5).astype(np.uint8)
+        return self.write_image(np.dstack([v, v, v, v]), f"{part}_roughness", "RGBA")
+
     def omni(self, mat, path: str, inputs: dict):
         """OmniSurface MDL shader on the material's mdl render context. `inputs`: name -> value; texture inputs are
         (asset path, colour space "sRGB"/"raw"); bools / floats / colours (3-tuples) are set as such."""
@@ -615,22 +642,19 @@ def compose_outfits(c: Composer, raw: Path, report: dict, joints: list, hid: str
             ns = c.mc.get("outfit_normal_strength") or {}
             nrm = c.normal_texture(raw / normal, f"{part}_normal", opx, float(ns.get(group or "other", 1.0))) \
                 if normal else None
-            rec = c.recolored_texture(raw / base, col["rgb"], f"{part}_basecolor", opx, detail, flat) \
-                if col and base else None
-            if rec:
-                c.material(mat, base=rec, normal=nrm, roughness=0.75, omni={})
-            elif col:
-                c.material(mat, base=c.tinted_texture(raw / ao, col["rgb"], f"{part}_basecolor", flatten=flat)
-                           if ao else None,
-                           color=tuple(col["rgb"]), normal=nrm, roughness=0.75, omni={})
-            elif base:
-                c.material(mat, base=c.texture(raw / base, f"{part}_basecolor", opx), normal=nrm, roughness=0.75, omni={})
-            elif ao:
-                c.material(mat, base=c.tinted_texture(raw / ao, rgb, f"{part}_basecolor"), normal=nrm, roughness=0.75,
-                           omni={})
-            else:
-                c.material(mat, color=rgb, normal=nrm, roughness=0.75, omni={})
+            rgb = tuple(col["rgb"]) if col else rgb
+            img = c.recolored_texture(raw / base, rgb, f"{part}_basecolor", opx, detail, flat) if col and base else None
+            if not img and not col and base:
+                img = c.texture(raw / base, f"{part}_basecolor", opx)
+            if not img and ao:
+                img = c.tinted_texture(raw / ao, rgb, f"{part}_basecolor", flatten=flat if col else None)
             sub = submesh(outfit, outfit["subsets"][key]) if key else outfit
+            fab = c.mc.get("fabric") or {}
+            fab = fab.get(group) if fab.get("enabled") and group else None
+            orm = _pick(tex, "occlusionroughness", "_orm") or ao      # techwear "AO" maps hold the roughness in green too
+            rough = c.fabric(part, sub, fab, nrm, img, raw / orm if orm else None) if fab and nrm else None
+            c.material(mat, base=img, color=rgb, normal=nrm, roughness=0.75, roughness_tex=rough,
+                       omni={k: fab[k] for k in ("sheen_weight", "sheen_roughness") if k in fab} if fab else {})
             asset = f"mh_outfit_{part}"
             c.mesh(asset, part, sub, mat, sub["ji"], sub["jw"])
             items.append({"slot": part, "asset": asset, "object": f"{hid}.{asset}", "source": m.get("package"),

@@ -141,7 +141,15 @@ materials:
   # geometry, so broad baked shading is divided out (Gaussian, sigma = sigma_frac x texture size; seams and small
   # wrinkles stay) and the normal map tilt is scaled per garment group (top / bottom / other).
   outfit_flatten: {enabled: true, groups: [top, bottom], sigma_frac: 0.02, strength: 1.0}
-  outfit_normal_strength: {top: 0.5, bottom: 0.8, other: 1.0}
+  outfit_normal_strength: {top: 0.8, bottom: 1.0, other: 1.0}
+  # Generated fabric surface (mh_humans/fabric.py) per garment group: thread relief at real size, soft creases that the far
+  # cameras can resolve, varied roughness, uneven dye. Without it one constant roughness read as plastic (2026-12-08).
+  fabric:
+    enabled: true
+    top:    {kind: jersey, period_mm: 2.4, weave_mm: 0.10, crease_mm: [18, 45], crease_mm_height: 0.5, roughness_vary: 0.06,
+             color_vary: 0.05, min_roughness: 0.7}
+    bottom: {kind: twill, period_mm: 2.4, weave_mm: 0.08, crease_mm: [20, 60], crease_mm_height: 0.6, roughness_vary: 0.06,
+             color_vary: 0.05, min_roughness: 0.7}
   skin:                          # OmniSurface subsurface (cf. OmniSurface_Skin preset); SRMF: R specular, G roughness
     subsurface_weight: 0.0       # 2026-11-26: 0.6 darkened skin ~35% (hands 2x) and gave grey faces in the X-ray room (Isaac RTX)
     subsurface_scale: 0.003      # metres

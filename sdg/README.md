@@ -214,6 +214,9 @@ the patient) is printed as a warning. `--set isaac.debug_hands=true` prints the 
 
 ## Limits
 
+These limits are for **skinned** humans, driven by the behavior agent. MetaHumans with an Unreal bake play recorded clips; for theirs
+see [11. Unreal-baked humans](docs/11_baked_humans.md).
+
 * Walking, turning and idling are NVIDIA's generic human motion. The X-ray arm poses are clips generated from it
   (two-bone IK on the library rig), not motion capture. In the headless test with screenshots (H0001 162.7 cm, H0002
   154.7 cm), both poses looked right, with the torso upright: hands on the hips (PA), and hands on the crown with

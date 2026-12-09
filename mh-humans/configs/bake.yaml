@@ -1,8 +1,8 @@
 # -----------------------------------------------------------------------------
-# Unreal bake (mh_humans/bake.py, ue/bake_clips.py, docs/05_unreal_bake.md): after a human is built, Unreal plays a
+# Unreal bake (mh_humans/bake.py, ue/bake_clips.py): after a human is built, Unreal plays a
 # library of motion clips on it and records its own deformation (skinning + RigLogic body correctives, garments on
-# the body pose). The recording is mapped onto the composed USD: humans/<id>/<id>_clips.usd (time-sampled meshes) and
-# <id>_tracks.npz (joint matrices for sdg's annotations). sdg plays the clips (sdg/configs/isaac.yaml human_mode).
+# the body pose). The recording is mapped onto the composed USD: humans/<id>/<id>_motion.npz (compressed vertex
+# motion and joint matrices for sdg's annotations). sdg plays the clips (sdg/configs/isaac.yaml human_mode).
 # -----------------------------------------------------------------------------
 enabled: true
 fps: 15                        # recorded frames per second (sdg interpolates linearly between samples)
@@ -79,8 +79,19 @@ pose_hold_s: 2.5               # baked hold; covers sdg's settle + fov + hold_af
 pose_solve:
   scale_to_body: true          # poses.yaml wrist offsets are for the ~1.8 m motion-library rig: scale by head height
   ref_head_cm: 162             # head-joint height of that rig
-  surface:                     # wrist sideways offset from this body's rest surface (skin / garment) + clearance
-    hands_on_hip: {clearance_cm: 2.5, band_cm: 2.0, depth_band_cm: 4.0, gap_cm: 2.0}
+  hip_contact:                 # backs of the hands rest on this person's own clothed hips (mh_humans/hip_contact.py);
+    hands_on_hip:              # poses.yaml's arm values are then not used. Lists = candidates, the least bent wrist wins
+      angle_deg: [0, 12, 24]   # place on the hip: 0 = side, towards the front (90)
+      height_cm: [2, 5, 8]     # above the pelvis joint
+      fingers_down_deg: [25, 40, 55, 70]   # 0 = fingers straight back, 90 = straight down
+      elbow_front: [0.3, 0.7]  # elbow direction: share of front per 1 sideways
+      min_elbow_front_cm: 3.0  # elbows at least this far in front of the shoulders (shoulder blades off the lungs)
+      max_wrist_deg: 50
+      clearance_cm: 0.2        # between the back of the hand and the garment ...
+      thickness_cm: 0.8        # ... which is pushed out by this much later (inflate_outer_m)
+      curl_deg: [12, 16, 8]    # relaxed fingers: extra bend per joint ...
+      curl_by_finger: {thumb: 0.3, index: 0.7, middle: 1.0, ring: 1.25, pinky: 1.4}
+      approach_cm: 5.0
   head_contact:                # palms and fingers rest on this person's own head + hair (mh_humans/head_contact.py);
     hands_on_head:             # poses.yaml wrist_cm, fingers and palm are then not used (elbow, via and clavicle are)
       palm: [0.72, -0.48, 0.60]   # where the left palm lies: direction from the head's centre (left, front, up)
@@ -109,10 +120,34 @@ inflate_m: 0.005               # outer layer (outer_garments) / everything else
 outer_garments: [shirt, jacket, top, hoodie, sweater, coat]
 hide_subsets: [body_skin]      # body skin removed where covered (head skin, incl. the neck, stays)
 hide_min_cover: 0.5            # a face goes when at least this share of its corners is covered
+opening_margin_m: 0.08         # ... but stays this far into sleeves and hems, where Unreal has skin too
+repair_stretch: true           # pull together cloth that Unreal's garment weights tear apart (armpits; cloth_sim.repair_stretch)
+
+# Cloth simulation of tops and trousers on the recording (mh_humans/cloth_sim.py, scripts/simulate_cloth.py; Newton on the GPU in
+# Isaac Sim's python). TRIAL (2026-12-08): off until reviewed. --recompose and --rebake-poses apply it to a kept recording.
+cloth:
+  enabled: false
+  isaac_root: /home/gehc-1/Joseph/NVIDIA/isaac-sim
+  clips: []                    # [] = all; or clip names / their first part, for tests (the cloth then jumps between clips)
+  skip: [shoe, slipper, boot]
+  inflate_m: 0.002             # replaces inflate_outer_m / inflate_m
+  skin_gap_cm: 0.4             # cloth to skin
+  reach_min_cm: 0.6            # how far cloth may leave its recorded place: this + the room between cloth and skin ...
+  reach_max_cm: 3.5            # ... at most
+  density: 0.25                # kg/m2
+  stretch_ke: 400.0
+  area_ka: 400.0
+  bend_ke: 6.0e-4
+  soften: 2                    # rounds of averaging against single points that stick out
+  fold_tuck_cm: 0.8            # inner folds (hems, facings) are moved in by this
+  damping: 3.0                 # 1/s, against the body's movement
+  grip: 25.0                   # 1/s, where the cloth lies on the skin
+  substeps_per_s: 360
+  iterations: 12
 
 # Storage (humans/<id>/<id>_motion.npz): principal components of the visible vertices' motion, k = the first of
 # pca_k meeting max error pca_max_mm and pca_p9999_mm (99.99 % of vertex-frames)
-pca_k: [48, 64, 96, 128, 160]
+pca_k: [48, 64, 96, 128, 160, 224, 288]
 pca_max_mm: 6.0
 pca_p9999_mm: 1.0
 

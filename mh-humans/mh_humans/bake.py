@@ -4,13 +4,12 @@ Isaac deforms a skinned human with plain linear blend skinning: no RigLogic corr
 Here Unreal plays each clip on the built MetaHuman (ue/bake_clips.py) and records the posed render vertices and the
 body joints; this module maps the recording onto the composed human USD (same meshes, materials, textures) and writes
 
-  humans/<id>/<id>_clips.usd     every mesh with time-sampled points (hair: a time-sampled transform), no skeleton;
-                                 clips laid end to end on the timeline (customLayerData["mh_bake_json"]: JSON
-                                 {fps, frames, clips: {name: {start, frames, loop, phases_s}}})
-  humans/<id>/<id>_tracks.npz    per timeline frame: MetaHuman joint frames (mh_world [F, J, 4, 4]: rest = identity
-                                 rotation at the rest position, translation = posed joint position) and the
-                                 Z-Anatomy joints derived from them (za_world [F, K, 4, 4]); column-vector matrices
-                                 (p' = M p), metres, the human's stage space (incl. the floor lift) -> sdg annotations
+  humans/<id>/<id>_motion.npz    the visible vertices of every mesh per timeline frame, as principal components (hair: a
+                                 transform); clips laid end to end, clip_json {fps, frames, clips: {name: {start, frames, loop,
+                                 phases_s}}}; which body faces stay under the clothes; face shapes (blink, gaze); and the joint
+                                 matrices for sdg's annotations: MetaHuman (mh_world [F, J, 4, 4]: rest = identity rotation at
+                                 the rest position, translation = posed joint position) and Z-Anatomy derived from them
+                                 (za_world [F, K, 4, 4]); column-vector (p' = M p), metres, the human's stage space incl. lift
 
 Clips (configs/bake.yaml): MetaHuman stand idle and walk loop from the engine; one clip per X-ray arm pose of
 sdg/configs/poses.yaml, authored in Unreal from the idle (mh_humans/pose_solve.py: up / hold / down).
@@ -238,6 +237,36 @@ class Recording:
                                  .reshape(-1, 3) + offs[k] for k, c in enumerate(self.comps)])
         self.ref_joints = json.loads((ref / "joints.json").read_text())
         self.clips = list(self.meta["clips"].keys())
+        self.torn = None                                          # garments()
+
+    def garments(self, clip: str, F: np.ndarray, repair: bool, simulated: bool):
+        """frames() with the outfit's torn cloth pulled together (cloth_sim.repair_stretch), and, when `simulated`, a second
+        array with the simulated cloth. -> (frames, frames with the final cloth, points repaired)."""
+        from . import cloth_sim
+        comp = next((c for c in self.comps if c not in ("Body", "Face")), None)
+        if comp is None:
+            return F, F, 0
+        a = sum(self.nv[c] for c in self.comps[:self.comps.index(comp)])
+        part, moved = slice(a, a + self.nv[comp]), 0
+        if repair:
+            if self.torn is None:                                 # one region for all clips, or the cloth jumps between them
+                lab, first = cloth_sim.weld_index(self.ref[comp])
+                T = lab[self.T[self.owner[self.T[:, 0]] == self.comps.index(comp)] - a]
+                T = T[(T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 0] != T[:, 2])]
+                E, bad = cloth_sim.edges_of(T), False
+                for name in self.clips:
+                    X = np.fromfile(self.dir / name / f"{comp}_frames.f32", np.float32).reshape(-1, self.nv[comp], 3)
+                    bad = bad | cloth_sim.torn_edges(X[:, first], E, self.ref[comp][first])
+                self.torn = (lab, first, T, bad)
+            lab, first, T, bad = self.torn
+            X, moved = cloth_sim.repair_stretch(F[:, part][:, first], T, self.ref[comp][first], bad)
+            if moved:
+                F[:, part] = X[:, lab]
+        G = F
+        if simulated and (self.dir / "cloth" / f"{clip}.npy").exists():
+            G = F.copy()
+            G[:, part] = cloth_sim.load(self.dir, clip, comp, F[:, part])
+        return F, G, moved
 
     def frames(self, clip: str) -> np.ndarray:
         """[F, V, 3] float32 Unreal cm (all components; static ones repeat their rest capture)."""
@@ -297,8 +326,19 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
                                  **({"phases_s": c["phases_s"]} if c.get("phases_s") else {}),
                                  **(c.get("meta") or {})}
         total += n
-    allF = np.concatenate([to_usd(rec.frames(c["name"]).reshape(-1, 3)).reshape(-1, len(rec.U), 3).astype(np.float32)
-                           for c in plan])
+    cloth_cfg = cfg.get("cloth") or {}
+    simulated = bool(cloth_cfg.get("enabled"))
+    parts, moved = [], 0
+    for c in plan:
+        F, G, m = rec.garments(c["name"], rec.frames(c["name"]), bool(cfg.get("repair_stretch", True)), simulated)
+        conv = lambda X: to_usd(X.reshape(-1, 3)).reshape(-1, len(rec.U), 3).astype(np.float32)      # noqa: E731
+        a = conv(F)
+        parts.append((a, a if G is F else conv(G)))
+        moved = max(moved, m)
+    allF = np.concatenate([a for a, _ in parts])                  # skin follows this one, also where it follows a garment
+    allG = allF if all(a is b for a, b in parts) else np.concatenate([b for _, b in parts])          # the garments
+    del parts
+    report.update(repaired_points=moved, cloth_simulated=allG is not allF)
     joints_ue = [fr for c in plan for fr in rec.joints(c["name"])]
 
     # head / neck joint motion (Unreal space): face, eyes, teeth, lashes, hair
@@ -364,7 +404,10 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
         info.update(within_tol=round(float((d < tol).mean()), 4), median_mm=round(float(np.median(d)) * 1e3, 2),
                     p99_mm=round(float(np.percentile(d, 99)) * 1e3, 1))
         tv = T[ti]
-        X = surface_follow(allF, Uw, tv, bary, off)
+        X = surface_follow(allG if is_garment else allF, Uw, tv, bary, off)
+        if name == "base":
+            own_skin = d < tol                                    # skin that Unreal has too, and did not remove
+            body_rest = Pw
         on_face = owner[tv[:, 0]] == face_k
         if on_face.any():
             Xue = from_usd(Pw)
@@ -391,6 +434,8 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
         if is_garment:                                             # keep layers apart (no cloth simulation)
             infl = float(cfg.get("inflate_outer_m", 0.008)) if any(k in name.lower() for k in outer) else \
                 float(cfg.get("inflate_m", 0.005))
+            if allG is not allF:                                  # the simulation keeps its own distance from the skin
+                infl = min(infl, float(cloth_cfg.get("inflate_m", 0.002)))
             X = X + infl * frame_normals(X, p)
             X, _ = weld(Pw, X)
             info["inflate_mm"] = infl * 1e3
@@ -407,6 +452,9 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
                                    subsets=tuple(cfg.get("hide_subsets", ["body_skin"])),
                                    min_cover_frac=float(cfg.get("hide_min_cover", 0.5)))
     keep = np.asarray(hide["keep"], bool)
+    opened = keep_at_openings(keep, counts0, idx0, body_rest, own_skin, float(cfg.get("opening_margin_m", 0.08)))
+    hide["removed"] -= opened
+    hide["kept_at_openings"] = opened
     report["hidden_body"] = {k: v for k, v in hide.items() if k not in ("keep",)}
     fps = float(rec.meta["fps"])
 
@@ -458,6 +506,25 @@ def convert(rec: Recording, source_usd: Path, motion_npz: Path, za_usd: Path, li
                   compression={k: v for k, v in comp.items() if k not in ("mean", "basis", "coef")},
                   motion_mb=round(motion_npz.stat().st_size / 1e6, 1))
     return report
+
+
+def keep_at_openings(keep, counts, indices, points, own_skin, margin_m: float) -> int:
+    """Covered faces that stay (keep is changed): within margin_m of visible skin, where Unreal has skin as well. Wide sleeves
+    show the arm inside; cut at the hem, the skin ended there in a jagged edge. -> faces put back."""
+    from scipy.spatial import cKDTree
+    starts = np.r_[0, np.cumsum(counts)[:-1]]
+    face = np.repeat(np.arange(len(counts)), counts)
+    if margin_m <= 0 or keep.all() or not keep.any():
+        return 0
+    seen = np.unique(indices[keep[face]])
+    own = np.logical_and.reduceat(own_skin[indices], starts)
+    cand = np.where(~keep & own)[0]
+    if not len(cand):
+        return 0
+    centre = np.add.reduceat(points[indices], starts)[cand] / counts[cand, None]
+    back = cand[cKDTree(points[seen]).query(centre)[0] < margin_m]
+    keep[back] = True
+    return len(back)
 
 
 def compress_motion(X: np.ndarray, cfg: dict) -> dict:
@@ -643,6 +710,19 @@ def solve_arm_pose(name: str, skel: dict, poses: dict, timing: dict, psolve: dic
         via = solve_pose(skel, dict(bare, left=pose["via"]), scale) if pose.get("via") else {}
         report[name] = solved["report"]
         return hc.contact_tracks(skel, bare, via, solved, timing, contact, lambda sk, q: solve_pose(sk, q, 1.0))
+    hip = (psolve.get("hip_contact") or {}).get(name)
+    if hip and surface_mesh is not None and (sk_dir / "stand_body.f32").exists():
+        from . import head_contact as hc
+        from . import hip_contact as hip_c
+        body = np.fromfile(sk_dir / "stand_body.f32", np.float32).reshape(-1, 3)
+        outfit = np.concatenate([np.fromfile(f, np.float32).reshape(-1, 3) for f in
+                                 sorted((raw_dir / "bake" / "ref_mesh").glob("*.f32")) if f.stem not in ("Face", "Body")]
+                                or [surface_mesh])
+        trunk = hip_c.Trunk(outfit, skel["world_t0"]["pelvis"][:3], float(hip.get("thickness_cm", 0.8)))
+        bare = {k: v for k, v in pose.items() if k not in ("via", "via_right", "right")}
+        solved = hip_c.solve(skel, bare, body, trunk, hip, lambda q: solve_pose(skel, q, 1.0))
+        report[name] = solved["report"]
+        return hc.contact_tracks(skel, bare, solved["via"], solved, timing, hip, lambda sk, q: solve_pose(sk, q, 1.0))
     sc = (psolve.get("surface") or {}).get(name)
     surface = dict(sc, points=surface_mesh) if sc and surface_mesh is not None else None
     spec = pose_tracks(skel, pose, timing, psolve, surface)
@@ -731,7 +811,8 @@ def record_bake(hid: str, raw_dir: Path, cfg: dict, ucfg: dict) -> dict:
     if not stand_on and any(c.get("turn") or c.get("walk") or c.get("gesture") for c in plan):
         raise RuntimeError("turn, walk and gesture clips need the stand (bake.yaml stand.enabled)")
     author = {}
-    hand_joints = finger_joints("l") + finger_joints("r") if (cfg.get("pose_solve") or {}).get("head_contact") else []
+    contact = any((cfg.get("pose_solve") or {}).get(k) for k in ("head_contact", "hip_contact"))
+    hand_joints = finger_joints("l") + finger_joints("r") if contact else []
     sk = dict(common, stage="skeleton", idle=cfg["idle_anim"], ik_joints=list(dict.fromkeys(IK_JOINTS + hand_joints)),
               local_tracks=TRACK_JOINTS + (SPINE_CHAIN + hand_joints if hand_joints else []))
     surface_mesh = None
@@ -849,6 +930,11 @@ def run_bake(hid: str, raw_dir: Path, human_dir: Path, meta: dict, cfg: dict, uc
     rec = Recording(bdir)
     lift = float((meta.get("body") or {}).get("footwear_lift_cm") or 0.0) / 100.0
     out_npz = human_dir / f"{hid}_motion.npz"
+    cloth = None
+    if (cfg.get("cloth") or {}).get("enabled"):
+        from . import cloth_sim
+        cloth = cloth_sim.simulate(rec, source, lift, plan, cfg["cloth"])
+        timings["cloth"] = cloth["seconds"]
     t = time.time()
     report = convert(rec, source, out_npz, human_dir / f"{hid}.usd", lift, plan, cfg)
     timings["convert"] = round(time.time() - t, 1)
@@ -857,6 +943,8 @@ def run_bake(hid: str, raw_dir: Path, human_dir: Path, meta: dict, cfg: dict, uc
     return {"motion": out_npz.name, "fps": report["fps"], "frames": report["frames"],
             "clips": {n: {k: v for k, v in c.items() if k != "travel_m"} for n, c in report["clips"].items()},
             "walk_step_m": walk or None, "walk_slip_cm": report.get("walk_slip_cm"), "warnings": report["warnings"],
+            "cloth": {"simulated": report["cloth_simulated"], "repaired_points": report["repaired_points"],
+                      **({"clips": cloth["clips"]} if cloth else {})},
             "face_shapes": report.get("face_shapes"),
             "fit_residual_mm": report["fit_residual_mm"], "hidden_body": report["hidden_body"],
             "compression": report["compression"], "motion_mb": report["motion_mb"], "timings": timings,
